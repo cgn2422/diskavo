@@ -1,0 +1,210 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Diskavo tasarım tokenları.
+ * Açık tema: marshmallow beyazı zemin, mor vurgu, damla sakızı pembesi ikinci renk.
+ * Koyu tema: kömür siyahı zemin, kraliyet mavisi vurgu, mandalina turuncusu ikinci renk.
+ * Değerler boşlukla ayrılmış RGB kanallarıdır (Tailwind <alpha-value> için). --hl* ikinci renktir (sekme çizgisi, oynat düğmesi, ilerleme çubukları).
+ * Tema: varsayılan sistemi takip eder; <html data-theme="light|dark"> elle seçimi zorlar.
+ * Önceki sürümler: backup-theme-night/, backup-theme-marshmallow/
+ */
+:root {
+  color-scheme: light;
+  --bg-canvas: 252 248 255;
+  --bg-surface: 255 255 255;
+  --bg-subtle: 245 240 252;
+  --bg-hover: 237 230 249;
+  --border-default: 230 222 244;
+  --border-strong: 205 192 232;
+  --text-primary: 44 33 68;
+  --text-secondary: 98 86 128;
+  --text-tertiary: 134 122 162;
+  --accent: 124 92 214;
+  --accent-hover: 102 70 192;
+  --accent-soft: 237 231 252;
+  --accent-on: 255 255 255;
+  --hl: 247 150 190;
+  --hl-hover: 243 128 177;
+  --hl-text: 205 66 136;
+  --on-hl: 60 30 92;
+  --success: 36 150 112;
+  --success-soft: 222 245 236;
+  --warning: 205 66 136;
+  --warning-soft: 254 232 242;
+  --danger: 208 58 100;
+  --danger-soft: 254 228 236;
+  --chart-1: 124 92 214;
+  --chart-2: 232 120 170;
+  --chart-3: 90 140 220;
+  --chart-4: 208 58 100;
+  --chart-5: 36 150 112;
+  --chart-6: 134 122 162;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --bg-canvas: 10 10 11;
+    --bg-surface: 18 18 20;
+    --bg-subtle: 25 25 28;
+    --bg-hover: 34 34 38;
+    --border-default: 33 33 37;
+    --border-strong: 58 58 66;
+    --text-primary: 241 241 245;
+    --text-secondary: 182 184 194;
+    --text-tertiary: 128 130 142;
+    --accent: 86 124 240;
+    --accent-hover: 114 148 248;
+    --accent-soft: 18 26 54;
+    --accent-on: 255 255 255;
+    --hl: 255 150 46;
+    --hl-hover: 255 172 82;
+    --hl-text: 255 160 64;
+    --on-hl: 32 20 8;
+    --success: 98 204 150;
+    --success-soft: 26 52 42;
+    --warning: 255 160 64;
+    --warning-soft: 58 42 24;
+    --danger: 255 112 102;
+    --danger-soft: 66 32 30;
+    --chart-1: 86 124 240;
+    --chart-2: 255 150 46;
+    --chart-3: 98 204 150;
+    --chart-4: 255 112 102;
+    --chart-5: 170 140 240;
+    --chart-6: 128 130 142;
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-canvas: 10 10 11;
+  --bg-surface: 18 18 20;
+  --bg-subtle: 25 25 28;
+  --bg-hover: 34 34 38;
+  --border-default: 33 33 37;
+  --border-strong: 58 58 66;
+  --text-primary: 241 241 245;
+  --text-secondary: 182 184 194;
+  --text-tertiary: 128 130 142;
+  --accent: 86 124 240;
+  --accent-hover: 114 148 248;
+  --accent-soft: 18 26 54;
+  --accent-on: 255 255 255;
+  --hl: 255 150 46;
+  --hl-hover: 255 172 82;
+  --hl-text: 255 160 64;
+  --on-hl: 32 20 8;
+  --success: 98 204 150;
+  --success-soft: 26 52 42;
+  --warning: 255 160 64;
+  --warning-soft: 58 42 24;
+  --danger: 255 112 102;
+  --danger-soft: 66 32 30;
+  --chart-1: 86 124 240;
+  --chart-2: 255 150 46;
+  --chart-3: 98 204 150;
+  --chart-4: 255 112 102;
+  --chart-5: 170 140 240;
+  --chart-6: 128 130 142;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-canvas text-fg font-sans text-body antialiased overflow-hidden;
+    font-feature-settings: 'tnum' 0;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Uygulama hissi: arayüz metinleri seçilmez, veri metinleri seçilebilir kalır */
+  body {
+    user-select: none;
+  }
+  input,
+  textarea,
+  .selectable {
+    user-select: text;
+  }
+
+  ::selection {
+    background: rgb(var(--accent) / 0.22);
+  }
+
+  :focus-visible {
+    outline: 2px solid rgb(var(--accent));
+    outline-offset: 2px;
+    border-radius: 8px;
+  }
+
+  /* Sayılar hizalı dursun */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* İnce, temaya duyarlı kaydırma çubuğu */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--border-strong));
+  border-radius: 9999px;
+  border: 3px solid rgb(var(--bg-canvas));
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--text-tertiary));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+  .animate-indeterminate {
+    animation: none !important;
+    width: 100% !important;
+    opacity: 0.4;
+  }
+}
+
+
+/* Alt+Q paneli: renkler uygulama temasından gelir; yalnızca yazı tipi panele özeldir. */
+.panel-night {
+  font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+}
+
+.panel-night .hl-text { color: rgb(var(--hl-text, var(--hl))); }
+.panel-night .hl-fill { background-color: rgb(var(--hl)); color: rgb(var(--on-hl, var(--accent-on))); }
+.panel-night .hl-fill:hover { background-color: rgb(var(--hl-hover, var(--hl))); }
+.panel-night .hl-range { accent-color: rgb(var(--hl-text, var(--hl))); }
+.tab-bar { background-color: rgb(var(--hl)); transition: left 200ms ease-out, width 200ms ease-out; }
+
+@keyframes panel-in-left { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+@keyframes panel-in-right { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+@keyframes radial-pop { from { opacity: 0; transform: scale(0.93); } to { opacity: 1; transform: none; } }
+.radial-pop { animation: radial-pop 140ms cubic-bezier(0.2, 0.9, 0.3, 1) both; }
+@keyframes speed-ring { 0% { transform: scale(0.92); opacity: 0.5; } 100% { transform: scale(1.32); opacity: 0; } }
+.speed-go::after { content: ''; position: absolute; inset: -6px; border-radius: 9999px; border: 2px solid rgb(var(--accent)); animation: speed-ring 2.2s ease-out infinite; pointer-events: none; }
+@keyframes pop-up { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+.panel-enter-left { animation: panel-in-left 220ms cubic-bezier(0.2, 0.9, 0.3, 1) both; }
+.panel-enter-right { animation: panel-in-right 220ms cubic-bezier(0.2, 0.9, 0.3, 1) both; }
+.mixer-pop { animation: pop-up 160ms cubic-bezier(0.2, 0.9, 0.3, 1) both; transform-origin: bottom center; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-bar, .panel-enter-left, .panel-enter-right, .mixer-pop, .radial-pop, .speed-go::after { animation: none !important; transition: none !important; }
+}

@@ -1,0 +1,86 @@
+# Bağımlılıklar ve derleme çıktıları
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/target-*/
+src-tauri/gen/
+
+# Çalışma zamanı / hata ayıklama günlükleri
+*.log
+crash_log.txt
+debug_output.txt
+*_stderr.txt
+*_err.txt
+*_out.txt
+err.txt
+out.txt
+
+# Yerel veritabanı / karantina (uygulama bunları %LOCALAPPDATA% altında tutar)
+*.db
+*.db-wal
+*.db-shm
+quarantine/
+
+# Yerel/ortam dosyaları ve gizli anahtarlar
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.*
+*.local
+
+# Editör / araç / işletim sistemi
+.vscode/
+.idea/
+.kilocode/
+.claude/
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# E2E test çıktıları
+scripts/e2e/sandbox/
+scripts/e2e/shots/
+scripts/e2e/*.log
+
+# Derleme çıktısı (Cargo/Tauri)
+build/
+
+# Eski yedekler
+backup-*/
+
+# E2E sandbox'ları (WebView2 cache vb.)
+scripts/e2e/sandbox*/
+scripts/e2e/shots/
+
+# AI / araç önbellekleri
+.code-review-graph/
+.freebuff/
+
+# Geçici / artık dosyalar
+0
+dev.pid
+converter-tr.txt
+radial_test/
+check.log
+
+# Sitedeki kurulum dosyası: GitHub Releases'e yüklenir
+website/downloads/
+*.exe
+
+# Eski DEEP CLEAN logoları (artık Diskavo kullanılıyor)
+assets/deep-clean-*
+assets/source-logo.png
+
+# Geliştirici notları / yerel yardımcılar
+TEST_REPORT.md
+DEEP_CLEAN_BASLAT.bat
+scripts/debug/
+docs/superpowers/
+
+screenshot.png
+
+# Web sitesi (şimdilik yayınlanmıyor)
+website/

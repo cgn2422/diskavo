@@ -1,0 +1,644 @@
+//! Live hardware stats for the on-screen HUD overlay.
+//!
+//! Design: a background thread samples CPU/RAM/disk/GPU/FPS every second and
+//! emits `hud-stats` events to every webview window. The HUD window is a small
+//! transparent always-on-top window (see `toggle_hud_window`); the main window
+//! uses the same frontend bundle with `#hud` as the route.
+//!
+//! - CPU/RAM/disk: `sysinfo`
+//! - GPU: Windows performance counters via a short-lived PowerShell probe (no admin)
+//! - FPS: PresentMon 2.x console (opsiyonel; admin önerilir ama elevation'suz da çalışır);
+//!   FPS kare süresinden hesaplanır, olay tabanlıdır.
+
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use sysinfo::{System, CpuRefreshKind};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};#[derive(Clone, Serialize, Deserialize)]
+pub struct HudConfig {
+    pub enabled: bool,
+    pub corner: String, // tl | tr | bl | br
+    pub cpu: bool,
+    pub ram: bool,
+    pub disk: bool,
+    pub gpu: bool,
+    pub fps: bool,
+    pub opacity: u8, // 20..100
+}
+
+impl Default for HudConfig {
+    fn default() -> Self {
+        Self { enabled: false, corner: "tr".into(), cpu: true, ram: true, disk: true, gpu: true, fps: false, opacity: 80 }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct HudStats {
+    pub cpu: f32,
+    pub ram: f32,
+    pub disk: f32,
+    pub gpu: Option<f32>,
+    pub fps: Option<f32>,
+    pub fps_available: bool,
+}
+
+static CONFIG: OnceLock<Mutex<HudConfig>> = OnceLock::new();
+fn config() -> &'static Mutex<HudConfig> {
+    CONFIG.get_or_init(|| Mutex::new(HudConfig::load()))
+}
+
+static SYS: OnceLock<Mutex<System>> = OnceLock::new();
+fn sys() -> &'static Mutex<System> {
+    SYS.get_or_init(|| {
+        let mut s = System::new();
+        s.refresh_cpu_specifics(CpuRefreshKind::everything());
+        s.refresh_memory();
+        Mutex::new(s)
+    })
+}
+
+impl HudConfig {
+    fn path() -> Option<std::path::PathBuf> {
+        Some(crate::appdirs::roaming_dir().join("hud_config.json"))
+    }
+    pub fn load() -> HudConfig {
+        if let Some(p) = Self::path() {
+            if let Ok(s) = std::fs::read_to_string(&p) {
+                if let Ok(c) = serde_json::from_str(&s) {
+                    return c;
+                }
+            }
+        }
+        HudConfig::default()
+    }
+    pub fn save(&self) {
+        if let Some(p) = Self::path() {
+            let _ = std::fs::create_dir_all(p.parent().unwrap());
+            if let Ok(json) = serde_json::to_string(self) {
+                let _ = std::fs::write(&p, json);
+            }
+        }
+    }
+}
+
+fn cpu_percent() -> f32 {
+    let mut s = sys().lock().unwrap_or_else(|e| e.into_inner());
+    s.refresh_cpu_specifics(CpuRefreshKind::everything());
+    let cpus = s.cpus();
+    if cpus.is_empty() { return 0.0 }
+    cpus.iter().map(|c| c.cpu_usage()).sum::<f32>() / cpus.len() as f32
+}
+
+fn ram_percent() -> f32 {
+    let mut s = sys().lock().unwrap_or_else(|e| e.into_inner());
+    s.refresh_memory();
+    let total = s.total_memory() as f64;
+    if total <= 0.0 { 0.0 } else { (s.used_memory() as f64 / total * 100.0) as f32 }
+}
+
+fn disk_percent() -> f32 {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let mut max = 0f32;
+    for d in &disks {
+        let total = d.total_space();
+        if total == 0 { continue }
+        let used = total.saturating_sub(d.available_space()) as f64;
+        let pct = (used / total as f64 * 100.0) as f32;
+        if pct > max { max = pct }
+    }
+    max
+}
+
+/// Görev Yöneticisi tarzı performans sayaçları: tek cmd'lik hidden PowerShell
+/// (GPU 3D motoru toplam yükü + fiziksel disk "aktif süre" yüzdesi).
+/// 3 saniyede bir örneklenir, sonuç önbelleklenir.
+static PERF_CACHE: OnceLock<Mutex<(Instant, Option<f32>, Option<f32>)>> = OnceLock::new();
+#[derive(serde::Deserialize)]
+struct PerfProbe {
+    gpu: Option<f32>,
+    disk: Option<f32>,
+}
+fn perf_probe() -> (Option<f32>, Option<f32>) {
+    let cache = PERF_CACHE.get_or_init(|| Mutex::new((Instant::now() - std::time::Duration::from_secs(60), None, None)));
+    {
+        let l = cache.lock().unwrap_or_else(|e| e.into_inner());
+        // PowerShell probe is relatively expensive; cache long enough to avoid steady CPU overhead.
+        if l.0.elapsed() < std::time::Duration::from_secs(10) {
+            return (l.1, l.2);
+        }
+    }
+
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command",
+        "$gpu = (Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine | Where-Object { $_.Name -match '3D|Graphics' } | Measure-Object -Property UtilizationPercentage -Sum); $disk = (Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1); $gpuSum = if ($null -ne $gpu) { [math]::Min(100, [math]::Round($gpu.Sum, 1)) } else { $null }; $diskTime = if ($null -ne $disk) { [math]::Min(100, [math]::Round($disk.PercentDiskTime, 1)) } else { $null }; [pscustomobject]@{ gpu = $gpuSum; disk = $diskTime } | ConvertTo-Json -Compress"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let (gpu, disk) = match cmd.output().ok().and_then(|out| {
+        let text = String::from_utf8_lossy(&out.stdout);
+        serde_json::from_str::<PerfProbe>(text.trim()).ok()
+    }) {
+        Some(p) => (p.gpu.filter(|v| *v >= 0.0), p.disk.filter(|v| *v >= 0.0)),
+        None => (None, None),
+    };
+    let mut l = cache.lock().unwrap_or_else(|e| e.into_inner());
+    l.0 = Instant::now();
+    l.1 = gpu;
+    l.2 = disk;
+    (gpu, disk)
+}
+
+/// FPS via PresentMon 2.x (console application) if installed; otherwise unavailable.
+/// Elevation is recommended but --timed capture works unelevated (process names may show as '<unknown>').
+static PRESENTMON_PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+fn presentmon_path() -> &'static Option<std::path::PathBuf> {
+    PRESENTMON_PATH.get_or_init(|| {
+        // PresentMon 2.x: PresentMonConsoleApplication\PresentMon-<sürüm>-x64.exe
+        if let Ok(entries) = std::fs::read_dir(r"C:\Program Files\Intel\PresentMon\PresentMonConsoleApplication") {
+            let mut candidates: Vec<std::path::PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    let n = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    n.starts_with("presentmon-") && n.ends_with(".exe")
+                })
+                .collect();
+            candidates.sort();
+            if let Some(p) = candidates.pop() {
+                return Some(p);
+            }
+        }
+        for c in [
+            std::path::PathBuf::from(r"C:\Program Files\Intel\PresentMon\PresentMonConsoleApplication\PresentMon.exe"),
+            std::path::PathBuf::from(r"C:\Program Files (x86)\Intel\GPA\PresentMon.exe"),
+            std::path::PathBuf::from(r"C:\Program Files\Intel\PresentMon\PresentMon.exe"),
+            std::path::PathBuf::from(r"C:\Program Files\Intel\PresentMon\PresentMonApplication\PresentMon.exe"),
+            std::path::PathBuf::from("PresentMon.exe"),
+        ] {
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+        None
+    })
+}
+
+/// PresentMon 2.x CSV başlığından (Application, MsBetweenPresents|FrameTime) sütun indekslerini bulur.
+fn presentmon_columns(header: &str) -> Option<(usize, usize)> {
+    let mut idx_app = None;
+    let mut idx_ms = None;
+    for (i, col) in header.split(',').enumerate() {
+        match col.trim() {
+            "Application" => idx_app = Some(i),
+            // PresentMon 2.x çıktıları sürüme göre MsBetweenPresents VEYA FrameTime basıyor.
+            "MsBetweenPresents" => idx_ms = Some(i),
+            "FrameTime" if idx_ms.is_none() => idx_ms = Some(i),
+            _ => {}
+        }
+    }
+    Some((idx_app?, idx_ms?))
+}
+
+/// HUD'un kendi webview'ü ve masaüstü oluşturucuları gerçek oyun/uygulama FPS'i sayılmaz.
+fn is_self_or_system_renderer(name: &str) -> bool {
+    matches!(name.to_ascii_lowercase().as_str(), "msedgewebview2.exe" | "deep-clean.exe" | "diskavo.exe" | "dwm.exe" | "explorer.exe")
+}
+
+/// Son pencere içindeki karelerden FPS hesapla. En çok kare üreten adlı uygulama seçilir;
+/// adı bilinmeyenler ('<unknown>', elevation yoksa) yalnızca başka seçenek yoksa kullanılır.
+fn fps_from_frames<'a>(frames: impl Iterator<Item = &'a (Instant, String, f64)>) -> Option<f32> {
+    use std::collections::HashMap;
+    let mut per_app: HashMap<&str, (u64, f64)> = HashMap::new();
+    for (_, app, ms) in frames {
+        let e = per_app.entry(app.as_str()).or_default();
+        e.0 += 1;
+        e.1 += *ms;
+    }
+    let fps_of = |(c, s): &(u64, f64)| -> f32 { (*c as f64 * 1000.0 / *s) as f32 };
+    // En az 5 kare olsun (tek karelik gürültüyü ele).
+    let named = per_app
+        .iter()
+        .filter(|(name, _)| **name != "<unknown>" && !is_self_or_system_renderer(name))
+        .filter(|(_, v)| v.0 >= 5 && v.1 > 0.0)
+        .map(|(_, v)| fps_of(v))
+        .fold(None, |acc: Option<f32>, v| Some(acc.map_or(v, |a| a.max(v))));
+    let unknown = per_app.get("<unknown>").filter(|v| v.0 >= 5 && v.1 > 0.0).map(fps_of);
+    named.or(unknown).filter(|f| *f > 1.0)
+}
+
+/// Tam CSV metninden FPS (testler ve akış ayrıştırıcısı aynı sütun/FPS mantığını paylaşır).
+#[cfg(test)]
+fn parse_presentmon_fps(text: &str) -> Option<f32> {
+    let mut lines = text.lines();
+    let header = lines.by_ref().find(|l| l.starts_with("Application,"))?;
+    let (ia, im) = presentmon_columns(header)?;
+    let now = Instant::now();
+    let frames: Vec<(Instant, String, f64)> = lines
+        .filter_map(|l| {
+            let p: Vec<&str> = l.split(',').collect();
+            if p.len() <= ia.max(im) { return None; }
+            let ms = p[im].trim().parse::<f64>().ok().filter(|m| *m > 0.0)?;
+            Some((now, p[ia].to_string(), ms))
+        })
+        .collect();
+    fps_from_frames(frames.iter())
+}
+
+/// HUD'un 1 Hz döngüsünü engellememesi için FPS ayrı bir iş parçacığında hesaplanır;
+/// son değer buradan okunur.
+static FPS_LATEST: OnceLock<Mutex<Option<f32>>> = OnceLock::new();
+fn fps_latest() -> Option<f32> {
+    FPS_LATEST.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+fn set_fps_latest(v: Option<f32>) {
+    *FPS_LATEST.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+type FrameBuf = std::sync::Arc<Mutex<std::collections::VecDeque<(Instant, String, f64)>>>;
+
+/// Uygulama görev yöneticisinden öldürülse bile PresentMon çocuğu kalmasın: süreç bir Job nesnesine
+/// bağlanır (KILL_ON_JOB_CLOSE). Uygulama ölünce Windows handle'ı kapatır ve çocuk da sonlanır.
+#[cfg(windows)]
+fn bind_child_to_kill_job(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    static JOB: OnceLock<usize> = OnceLock::new();
+    let job = *JOB.get_or_init(|| unsafe {
+        let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if h.is_null() { return 0; }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = SetInformationJobObject(
+            h,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if ok == 0 { 0 } else { h as usize }
+    });
+    if job != 0 {
+        unsafe { AssignProcessToJobObject(job as _, child.as_raw_handle() as _); }
+    }
+}
+
+/// Önceki oturumdan (uygulama zorla kapatıldıysa) yetim kalmış ETW izleme oturumunu durdurur.
+/// Yetim oturumlar PresentMon'un yeniden başlamasını engelleyip CPU/bellek tüketebilir.
+fn stop_leaked_etw_session() {
+    let mut cmd = std::process::Command::new("logman");
+    cmd.args(["stop", "DeepCleanHUD", "-ets"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let _ = cmd.status();
+}
+
+/// PresentMon 2.x'i TEK SEFER başlatır ve akan CSV çıktısını okur. Eski sürüm her 3 sn'de yeni
+/// bir süreç + ETW oturumu açıyordu (sürekli CPU yükü); şimdi oturum açık kalır, FPS son 3 sn'lik
+/// kare penceresinden hesaplanır. FPS kapanınca süreç sonlandırılır.
+fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::process::Child> {
+    use std::io::{BufRead, BufReader};
+    let mut cmd = std::process::Command::new(pm);
+    cmd.args([
+        "--session_name", "DeepCleanHUD",
+        "--stop_existing_session", // yalnızca bizim oturumumuzu temizler; kullanıcınınkini etkilemez
+        "--set_circular_buffer_size", "4096",
+        "--no_track_gpu", // GPU iş süresini izlemiyoruz; DXGI kare süresi yeterli
+        "--output_stdout",
+        "--no_console_stats",
+        "--v2_metrics",
+    ])
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null())
+    .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => { log_hud(&format!("presentmon: spawn FAILED: {e}")); return None; }
+    };
+    #[cfg(windows)]
+    bind_child_to_kill_job(&child);
+    log_hud("presentmon: started");
+    let stdout = child.stdout.take()?;
+    let frames = frames.clone();
+    std::thread::spawn(move || {
+        let mut cols: Option<(usize, usize)> = None;
+        let mut logged_first = false;
+        let mut reader = BufReader::new(stdout);
+        let mut buf: Vec<u8> = Vec::new();
+        loop {
+            buf.clear();
+            // Uyarı satırları UTF-16/geçersiz UTF-8 olabilir; bayt oku, hatalıyı atla (okuyucu ölmesin).
+            match reader.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => { log_hud("presentmon: stdout closed"); break }
+                Ok(_) => {}
+            }
+            buf.retain(|b| *b != 0);
+            let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string();
+            if cols.is_none() {
+                if line.starts_with("Application,") {
+                    cols = presentmon_columns(&line);
+                    log_hud(&format!("presentmon: header found cols={cols:?}"));
+                }
+                continue;
+            }
+            let (ia, im) = cols.unwrap();
+            let parts: Vec<&str> = line.split(',').collect();
+            if parts.len() <= ia.max(im) {
+                continue;
+            }
+            let Ok(ms) = parts[im].trim().parse::<f64>() else { continue }; // "NA" atla
+            if ms <= 0.0 {
+                continue;
+            }
+            if !logged_first { logged_first = true; log_hud(&format!("presentmon: first frame app={} ms={ms}", parts[ia])); }
+            let now = Instant::now();
+            let mut q = frames.lock().unwrap_or_else(|e| e.into_inner());
+            q.push_back((now, parts[ia].to_string(), ms));
+            while q.front().map_or(false, |f| now.duration_since(f.0) > std::time::Duration::from_secs(3)) {
+                q.pop_front();
+            }
+        }
+    });
+    Some(child)
+}
+
+/// FPS'i arka planda örnekler (ana HUD döngüsünü beklemeden). Yalnızca HUD ve FPS açıkken
+/// PresentMon çalışır.
+pub fn spawn_fps_sampler() {
+    std::thread::spawn(|| {
+        stop_leaked_etw_session();
+        let frames: FrameBuf = Default::default();
+        let mut child: Option<std::process::Child> = None;
+        let mut retry_at = Instant::now();
+        loop {
+            let cfg = config().lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let want = cfg.enabled && cfg.fps;
+            if want {
+                if let Some(c) = child.as_mut() {
+                    if matches!(c.try_wait(), Ok(Some(_))) {
+                        log_hud("presentmon: process exited unexpectedly");
+                        child = None; // beklenmedik çıkış; kısa beklemeyle yeniden dene
+                        retry_at = Instant::now() + std::time::Duration::from_secs(10);
+                    }
+                }
+                if child.is_none() && Instant::now() >= retry_at {
+                    if let Some(pm) = presentmon_path().as_ref() {
+                        child = start_presentmon(pm, &frames);
+                        if child.is_none() {
+                            retry_at = Instant::now() + std::time::Duration::from_secs(30);
+                        }
+                    }
+                }
+                let v = {
+                    let mut q = frames.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = Instant::now();
+                    while q.front().map_or(false, |f| now.duration_since(f.0) > std::time::Duration::from_secs(3)) {
+                        q.pop_front();
+                    }
+                    fps_from_frames(q.iter())
+                };
+                set_fps_latest(v);
+            } else {
+                if let Some(mut c) = child.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                frames.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                set_fps_latest(None);
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+}
+
+pub struct HudManager;
+
+/// İlk açılış / pencere sorunlarını teşhis etmek için %APPDATA%\Diskavo\hud_debug.log'a yazar.
+fn log_hud(msg: &str) {
+    {
+        let file = crate::appdirs::roaming_dir().join("hud_debug.log");
+        let _ = std::fs::create_dir_all(file.parent().unwrap());
+        use std::io::Write;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+            let _ = writeln!(f, "[{ts}] {msg}");
+        }
+    }
+}
+
+impl HudManager {
+    pub fn emit_loop(app: AppHandle) {
+        std::thread::spawn(move || loop {
+            let cfg = config().lock().unwrap_or_else(|e| e.into_inner()).clone();
+            // HUD kapalıyken hiçbir alt süreç başlatma (PowerShell/PresentMon pencere flaşı olmasın).
+            if cfg.enabled {
+                let cpu = cpu_percent();
+                let ram = ram_percent();
+                // GPU/FPS yalnızca ilgili metrik açıksa örnekle; GPU+Disk tek hidden PowerShell çağrısıyla ölçülür.
+                let (gpu, disk_active) = if cfg.gpu || cfg.disk { perf_probe() } else { (None, None) };
+                let gpu = if cfg.gpu { gpu } else { None };
+                let fps = if cfg.fps { fps_latest() } else { None };
+                // Disk: Görev Yöneticisi'ndeki "aktif süre" (probe başarısızsa doluluk yüzdesine düş).
+                let disk = if cfg.disk {
+                    disk_active.unwrap_or_else(disk_percent)
+                } else {
+                    0.0
+                };
+                let stats = HudStats { cpu, ram, disk, gpu, fps, fps_available: presentmon_path().is_some() };
+                let _ = app.emit("hud-stats", stats);
+            }
+            // Tam ekran oyunlar kendi pencerelerini "en üstte" yapar; HUD'ı her saniye en üstte yeniden iddia et (odak almadan)
+            #[cfg(windows)]
+            if cfg.enabled && !crate::overlay::overlay_visible() {
+                if let Some(h) = app.get_webview_window("hud").and_then(|w| w.hwnd().ok()) {
+                    crate::overlay::topmost_noactivate(h.0 as isize);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        });
+    }
+
+    /// Apply config change: show/hide HUD window + reposition.
+    pub fn apply(app: &AppHandle) -> Result<(), String> {
+        let cfg = config().lock().unwrap_or_else(|e| e.into_inner()).clone();
+        log_hud(&format!("apply: enabled={} corner={} cpu={} ram={} disk={} gpu={} fps={} opacity={}", cfg.enabled, cfg.corner, cfg.cpu, cfg.ram, cfg.disk, cfg.gpu, cfg.fps, cfg.opacity));
+        if cfg.enabled {
+            ensure_window(app)?;
+            position_window(app, &cfg.corner).map_err(|e| {
+                log_hud(&format!("position_window FAILED: {e}"));
+                e
+            })?;
+            if let Some(w) = app.get_webview_window("hud") {
+                #[cfg(windows)]
+                if let Ok(h) = w.hwnd() { crate::overlay::set_noactivate(h.0 as isize, true); }
+                let _ = w.show();
+                let _ = w.set_ignore_cursor_events(true);
+                log_hud("apply: HUD window shown");
+            } else {
+                log_hud("apply: WARN — HUD window missing after ensure_window");
+            }
+        } else if let Some(w) = app.get_webview_window("hud") {
+            let _ = w.hide();
+            log_hud("apply: HUD window hidden");
+        }
+        Ok(())
+    }
+}
+
+pub fn presentmon_available() -> bool {
+    presentmon_path().is_some()
+}
+
+fn ensure_window(app: &AppHandle) -> Result<(), String> {
+    if app.get_webview_window("hud").is_some() {
+        log_hud("ensure_window: 'hud' window already exists");
+        return Ok(());
+    }
+    log_hud("ensure_window: building HUD window");
+    WebviewWindowBuilder::new(app, "hud", WebviewUrl::App("index.html#hud".into()))
+        .title("Diskavo HUD")
+        .inner_size(240.0, 36.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .focused(false)
+        .build()
+        .map_err(|e| {
+            log_hud(&format!("ensure_window: BUILD FAILED: {e}"));
+            e.to_string()
+        })?;
+    log_hud("ensure_window: HUD window built OK");
+    Ok(())
+}
+
+fn position_window(app: &AppHandle, corner: &str) -> Result<(), String> {
+    let w = app.get_webview_window("hud").ok_or_else(|| "HUD window missing".to_string())?;
+    let monitor = w.current_monitor().map_err(|e| e.to_string())?.ok_or_else(|| "no monitor".to_string())?;
+    let size = monitor.size();
+    let pos = monitor.position();
+    let scale = monitor.scale_factor();
+    let margin_x = (16.0 * scale) as i32;
+    let margin_y = (16.0 * scale) as i32;
+    let win_w = (240.0 * scale) as i32;
+    let win_h = (36.0 * scale) as i32;
+    let (x, y) = match corner {
+        "tl" => (pos.x + margin_x, pos.y + margin_y),
+        "tr" => (pos.x + size.width as i32 - win_w - margin_x, pos.y + margin_y),
+        "bl" => (pos.x + margin_x, pos.y + size.height as i32 - win_h - margin_y),
+        _ => (pos.x + size.width as i32 - win_w - margin_x, pos.y + size.height as i32 - win_h - margin_y),
+    };
+    w.set_position(tauri::LogicalPosition::new(x as f64 / scale, y as f64 / scale)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn hud_get_config() -> HudConfig {
+    config().lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+#[tauri::command]
+pub async fn hud_set_config(
+    app: AppHandle,
+    enabled: bool,
+    corner: String,
+    cpu: bool,
+    ram: bool,
+    disk: bool,
+    gpu: bool,
+    fps: bool,
+    opacity: u8,
+) -> Result<(), String> {
+    log_hud(&format!("hud_set_config called: enabled={} corner={} fps={} opacity={opacity}", enabled, corner, fps));
+    {
+        let mut cfg = config().lock().unwrap_or_else(|e| e.into_inner());
+        cfg.enabled = enabled;
+        cfg.corner = corner;
+        cfg.cpu = cpu;
+        cfg.ram = ram;
+        cfg.disk = disk;
+        cfg.gpu = gpu;
+        cfg.fps = fps;
+        cfg.opacity = opacity.clamp(20, 100);
+        cfg.save();
+    }
+    let cfg = config().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let _ = app.emit("hud-config", cfg);
+    HudManager::apply(&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presentmon_fps_prefers_named_app_over_unknown() {
+        let csv = "warning text line\nApplication,ProcessID,SwapChainAddress,MsBetweenPresents\n<unknown>,1,0x1,16.6\n<unknown>,1,0x1,16.5\n<unknown>,1,0x1,16.7\n<unknown>,1,0x1,16.6\n<unknown>,1,0x1,16.5\nRocketLeague.exe,2,0x2,5.5\nRocketLeague.exe,2,0x2,5.4\nRocketLeague.exe,2,0x2,5.6\nRocketLeague.exe,2,0x2,NA\nRocketLeague.exe,2,0x2,5.5\nRocketLeague.exe,2,0x2,5.4\n";
+        let fps = parse_presentmon_fps(csv).expect("fps parsed");
+        assert!(fps > 150.0 && fps < 200.0, "named app ~182fps expected, got {fps}");
+    }
+
+    #[test]
+    fn presentmon_fps_falls_back_to_unknown_and_na_rows() {
+        let csv = "Application,ProcessID,SwapChainAddress,MsBetweenPresents\n<unknown>,9,0x9,16.6\n<unknown>,9,0x9,NA\n<unknown>,9,0x9,16.7\n<unknown>,9,0x9,16.6\n<unknown>,9,0x9,16.5\n<unknown>,9,0x9,16.6\n";
+        let fps = parse_presentmon_fps(csv).expect("fps parsed");
+        assert!(fps > 55.0 && fps < 65.0, "60fps expected, got {fps}");
+    }
+
+    #[test]
+    fn presentmon_fps_returns_none_when_empty() {
+        assert_eq!(parse_presentmon_fps("warning only\n"), None);
+        assert_eq!(parse_presentmon_fps(""), None);
+    }
+}
+
+#[cfg(test)]
+mod tests_v2 {
+    use super::*;
+
+    #[test]
+    fn presentmon_fps_parses_frametime_header() {
+        let csv = "warning text\nApplication,ProcessID,SwapChainAddress,PresentRuntime,CPUStartTime,FrameTime\n<unknown>,1,0x1,DXGI,1.0,16.6\n<unknown>,1,0x1,DXGI,2.0,16.5\n<unknown>,1,0x1,DXGI,3.0,16.7\n<unknown>,1,0x1,DXGI,4.0,16.6\n<unknown>,1,0x1,DXGI,5.0,16.5\nRocketLeague.exe,2,0x2,DXGI,1.0,5.5\nRocketLeague.exe,2,0x2,DXGI,2.0,5.4\nRocketLeague.exe,2,0x2,DXGI,3.0,5.6\nRocketLeague.exe,2,0x2,DXGI,4.0,NA\nRocketLeague.exe,2,0x2,DXGI,5.0,5.5\nRocketLeague.exe,2,0x2,DXGI,6.0,5.4\n";
+        let fps = parse_presentmon_fps(csv).expect("fps parsed");
+        assert!(fps > 150.0 && fps < 200.0, "named app ~182fps expected, got {fps}");
+    }
+
+    #[test]
+    fn own_webview_is_not_counted_as_game_fps() {
+        let csv = "Application,ProcessID,SwapChainAddress,FrameTime
+msedgewebview2.exe,1,0x1,5.5
+msedgewebview2.exe,1,0x1,5.5
+msedgewebview2.exe,1,0x1,5.5
+msedgewebview2.exe,1,0x1,5.5
+msedgewebview2.exe,1,0x1,5.5
+game.exe,2,0x2,16.6
+game.exe,2,0x2,16.6
+game.exe,2,0x2,16.6
+game.exe,2,0x2,16.6
+game.exe,2,0x2,16.6
+";
+        let fps = parse_presentmon_fps(csv).expect("fps parsed");
+        assert!(fps > 55.0 && fps < 65.0, "game ~60fps expected, got {fps}");
+    }
+}

@@ -1,0 +1,10 @@
+﻿[profile.dev]
+# Daha küçük debug bilgisi ve kapalı incremental cache: target klasörü çok daha az büyür
+debug = 1
+incremental = false
+
+[profile.release]
+# Daha küçük release çıktıları
+strip = true
+lto = "thin"
+codegen-units = 1
