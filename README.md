@@ -16,6 +16,9 @@
 ### Prebuilt Windows Installer (Recommended)
 Download `Diskavo_1.0.0_x64-setup.exe` from the **[Latest Release](https://github.com/Cagan2112/diskavo/releases/latest)** page and run it.
 
+> [!NOTE]
+> **Windows SmartScreen:** Because Diskavo is an independent open-source project without a paid code-signing certificate yet, Windows SmartScreen may show *"Windows protected your PC"* on first run. Click **More info → Run anyway** to install, or verify and build directly from source below.
+
 ### Build from Source
 Requirements: **Node.js 18+**, **Rust & Cargo 1.80+**, **Visual Studio Build Tools (Desktop development with C++)**.
 
