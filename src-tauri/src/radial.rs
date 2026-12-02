@@ -250,7 +250,8 @@ fn foreground_kind() -> ForegroundKind {
 fn single_convertible_selection(cursor: (i32, i32), is_desktop: bool) -> Option<String> {
     let (cx, cy) = cursor;
     let desktop_flag = if is_desktop { "$true" } else { "$false" };
-    let script = format!(r#"$mx = {cx}; $my = {cy}; $isDesktop = {desktop_flag}
+    let script = format!(r#"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$mx = {cx}; $my = {cy}; $isDesktop = {desktop_flag}
 $sig=@'
 using System;
 using System.Runtime.InteropServices;
@@ -258,11 +259,12 @@ public class NativeMethods {{
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
   public struct RECT {{ public int Left,Top,Right,Bottom; }}
 }}
 '@
 if (-not ([System.Management.Automation.PSTypeName]'NativeMethods').Type) {{ Add-Type -TypeDefinition $sig -ErrorAction SilentlyContinue }}
-try {{ Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue; Add-Type -AssemblyName UIAutomationTypes -ErrorAction SilentlyContinue }} catch {{}}
+try {{ Add-Type -AssemblyName WindowsBase -ErrorAction SilentlyContinue; Add-Type -AssemblyName UIAutomationClient -ErrorAction SilentlyContinue; Add-Type -AssemblyName UIAutomationTypes -ErrorAction SilentlyContinue }} catch {{}}
 
 function Get-ItemUnderCursorName {{
   param($x,$y)
@@ -315,32 +317,26 @@ function Resolve-PathInWindow {{
   return $null
 }}
 
-$nameHint = Get-ItemUnderCursorName $mx $my
 if ($isDesktop) {{
-  if (-not $nameHint) {{ exit 0 }}
-  $exts = @('pdf','docx','txt','md','markdown','html','htm','csv','json','xlsx','png','jpg','jpeg','webp','bmp','gif')
-  $desktopDirs = @(
-    [Environment]::GetFolderPath('Desktop'),
-    [Environment]::GetFolderPath('CommonDesktopDirectory')
-  ) | Where-Object {{ $_ -and (Test-Path -LiteralPath $_ -PathType Container) }} | Select-Object -Unique
-  foreach ($dir in $desktopDirs) {{
-    $direct = Join-Path $dir $nameHint
-    if (Test-Path -LiteralPath $direct -PathType Leaf) {{ $direct; exit 0 }}
-    try {{
-      $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue | Where-Object {{ -not $_.PSIsContainer }})
-      if (-not $items -or $items.Count -eq 0) {{ continue }}
-      $exact = @($items | Where-Object {{ $_.Name -ieq $nameHint }})
-      if ($exact.Count -eq 1) {{ $exact[0].FullName; exit 0 }}
-      $base = @($items | Where-Object {{ [System.IO.Path]::GetFileNameWithoutExtension($_.Name) -ieq $nameHint }})
-      if ($base.Count -eq 1) {{ $base[0].FullName; exit 0 }}
-      if ($base.Count -gt 1) {{
-        $conv = @($base | Where-Object {{ $e = $_.Extension.TrimStart('.').ToLowerInvariant(); $exts -contains $e }})
-        if ($conv.Count -eq 1) {{ $conv[0].FullName; exit 0 }}
+  try {{
+    $shell = New-Object -ComObject Shell.Application
+    $dhwnd = 0
+    # SWC_DESKTOP = 8, SWFO_NEEDDISPATCH = 1
+    $desk = $shell.Windows().FindWindowSW(0, $null, 8, [ref]$dhwnd, 1)
+    if ($desk -and $desk.Document) {{
+      $sel = $desk.Document.SelectedItems()
+      if ($sel -and $sel.Count -eq 1) {{
+        $sp = $sel.Item(0).Path
+        if ($sp -and (Test-Path -LiteralPath $sp -PathType Leaf)) {{
+          $sp
+          exit 0
+        }}
       }}
-    }} catch {{}}
-  }}
+    }}
+  }} catch {{}}
   exit 0
 }}
+$nameHint = Get-ItemUnderCursorName $mx $my
 $candCursor=@(); $candSel=@()
 foreach ($win in (New-Object -ComObject Shell.Application).Windows()) {{
   try {{
