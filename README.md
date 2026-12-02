@@ -5,6 +5,10 @@
 > **Core design principle:** *"Analyze first, show the exact affected files, explain the risk, ask for approval, then act."*
 > Diskavo never silently deletes files in one click and contains zero fake optimizations (no registry cleaners, RAM boosters, or random service killers).
 
+<p align="center">
+  <img src="./assets/screenshots/overview.png" alt="Diskavo Overview" width="820" />
+</p>
+
 ---
 
 ## Download & Installation
@@ -41,6 +45,10 @@ npx tauri build
   - Matches by content regardless of filename and never auto-deletes (*Keep Newest*, *Keep Oldest*, or manual selection).
 - **Empty Folders, Growth Analysis & Time Machine:** Finds empty folder trees, tracks folder growth across past scans, and compares historical storage snapshots.
 
+<p align="center">
+  <img src="./assets/screenshots/disk-analysis.png" alt="Diskavo Disk Analysis" width="820" />
+</p>
+
 ### 2. Transparent, Risk-Tiered Cleanup & Maintenance
 - **Low Risk (Safe):** User Temp files older than 24 hours (`%TEMP%`), app crash dumps (`.dmp`), DirectX shader cache, and Windows thumbnail cache.
 - **Medium Risk (Cache, opt-in):** Chrome, Edge, Brave, and Opera Web/Code/GPU caches, NPM cache, Discord cache/GPU cache, Microsoft Teams cache, and Spotify cache — clearly explains impact and is unchecked by default.
@@ -50,6 +58,10 @@ npx tauri build
 - **Smart File Organizer:** 100% local (no cloud or AI model downloads) file classifier for Documents, Invoices, Contracts, Images, etc. Leaves existing subfolders untouched, shows a full preview plan before moving anything via `fs::rename`, avoids filename collisions, and logs every move to `organizer_history.json` for **one-click undo**.
 - **Startup Programs Manager:** Scans Registry `Run`/`RunOnce` (HKCU, HKLM, WOW6432Node) and Startup folders, backs up disabled items for one-click restore, and protects Windows security components and Diskavo itself.
 - **App Uninstaller & Leftover Finder:** Lists installed applications and scans for leftover folders/entries after uninstalling.
+
+<p align="center">
+  <img src="./assets/screenshots/cleanup.png" alt="Diskavo Transparent Risk-Tiered Cleanup" width="820" />
+</p>
 
 ### 3. Quarantine, Undo & Reporting
 - **Quarantine Instead of Direct Delete:** Moves selected files to `%LOCALAPPDATA%\DiskavoData\Quarantine\` with atomic unique filenames so identically named files never overwrite each other.
