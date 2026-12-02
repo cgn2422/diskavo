@@ -66,6 +66,10 @@ npx tauri build
   - `PNG`, `JPG`, `WEBP`, `BMP`, `GIF` ↔ each other and `PDF`
 - **Explorer & Desktop Radial Quick Picker:** **Left-click and hold (~450 ms, without dragging)** on a single convertible file in **Windows File Explorer** or on the **Windows Desktop** to open a circular format picker right at your cursor and convert the file directly into your Downloads folder. Only triggers in File Explorer and on the Desktop — never interrupts games or other apps.
 
+<p align="center">
+  <img src="./assets/screenshots/radial-picker.png" alt="Diskavo Radial Quick Converter Picker" width="300" />
+</p>
+
 ### 5. Encrypted Password Vault & Clipboard History
 - **Encrypted Local Vault:** Stores credentials in `vault.dat` encrypted with **Argon2id + AES-256-GCM**. Supports either a user-chosen master password or a random key stored in **Windows Credential Manager**; decrypted entries remain in memory only while the vault is unlocked.
 - **Clipboard History:** Captures text, file path lists, and images. Text and file lists are retained for your chosen retention period; images are kept in memory for the current session only.
@@ -78,6 +82,10 @@ npx tauri build
 - **Game-Friendly HUD:** Always-on-top translucent overlay displaying CPU, RAM, Disk, GPU, and optional FPS (via Intel PresentMon), with configurable corner position and opacity.
 - **Internet Speed Test:** Real-time gauge powered by `speed.cloudflare.com` (10 ping samples, parallel download/upload workers, gaming / 4K / video-call suitability ratings, and local history). *This is the only feature that connects to the internet, and only when you start a test.*
 - **Windows Explorer Integration, Themes & Languages:** Optional per-user (`HKCU`) right-click menu entries (*Analyze with Diskavo*, *Quarantine with Diskavo*, *Convert with Diskavo*, *Quick Convert*), **English (default)** and **Turkish** UI, plus Light, Dark, and System themes.
+
+<p align="center">
+  <img src="./assets/screenshots/overlay-panel.png" alt="Diskavo Alt+Q Quick Overlay Panel" width="340" />
+</p>
 
 ---
 
