@@ -1,10 +1,11 @@
 //! Quick Converter radial picker — left-click and hold (~450 ms, without dragging)
-//! on a convertible file in Windows File Explorer (`CabinetWClass`) to open a
-//! circular format picker at the cursor; picking a format converts the file into
-//! the Downloads folder.
+//! on a convertible file in Windows File Explorer (`CabinetWClass`) or on the
+//! Desktop (`Progman` / `WorkerW`) to open a circular format picker at the cursor;
+//! picking a format converts the file into the Downloads folder.
 //!
-//! Only triggers when File Explorer is in the foreground and a single convertible
-//! file is under the cursor / selected — never opens in games or other apps.
+//! Only triggers when File Explorer or the Desktop is in the foreground and a
+//! single convertible file is under the cursor / selected — never opens in games
+//! or other apps.
 //!
 //! Office/kabuk COM'u tek tetikte bir kez PowerShell üzerinden kullanılır;
 //! sürekli kanca ateşlemesinde COM çağrısı yapılmaz.
@@ -180,10 +181,12 @@ unsafe extern "system" fn hold_timer_proc(_hwnd: HWND, _msg: u32, _id: usize, _t
         *t = None;
     }
     if let Some(app) = APP.get() {
-        if foreground_is_explorer() {
-            match single_convertible_selection(pos) {
+        let fg = foreground_kind();
+        if fg != ForegroundKind::Other {
+            let is_desktop = fg == ForegroundKind::Desktop;
+            match single_convertible_selection(pos, is_desktop) {
                 Some(file) => {
-                    log_radial(&format!("triggered on: {file}"));
+                    log_radial(&format!("triggered on ({}): {file}", if is_desktop { "desktop" } else { "explorer" }));
                     match show_radial_window(app.clone(), &file, pos) {
                         Ok(()) => {
                             log_radial("radial window shown");
@@ -195,36 +198,59 @@ unsafe extern "system" fn hold_timer_proc(_hwnd: HWND, _msg: u32, _id: usize, _t
                 None => log_radial("no single convertible selection found"),
             }
         } else {
-            log_radial("foreground not Explorer — radial skipped");
+            log_radial("foreground not Explorer/Desktop — radial skipped");
         }
     }
 }
 
-/// Ön planda File Explorer var mı? (`CabinetWClass`).
 #[cfg(windows)]
-fn foreground_is_explorer() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetClassNameW};
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForegroundKind {
+    Explorer,
+    Desktop,
+    Other,
+}
+
+/// Ön planda File Explorer (`CabinetWClass`) veya Masaüstü (`Progman` / `WorkerW` + `SHELLDLL_DefView`) var mı?
+#[cfg(windows)]
+fn foreground_kind() -> ForegroundKind {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetClassNameW, GetForegroundWindow,
+    };
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd == 0 as HWND {
-            return false;
+            return ForegroundKind::Other;
         }
         let mut class = [0u16; 256];
         let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
         if len == 0 {
-            return false;
+            return ForegroundKind::Other;
         }
         let cls = String::from_utf16_lossy(&class[..len as usize]);
-        cls == "CabinetWClass"
+        if cls == "CabinetWClass" {
+            return ForegroundKind::Explorer;
+        }
+        if cls == "Progman" {
+            return ForegroundKind::Desktop;
+        }
+        if cls == "WorkerW" {
+            let def_view: Vec<u16> = "SHELLDLL_DefView\0".encode_utf16().collect();
+            if FindWindowExW(hwnd, 0 as HWND, def_view.as_ptr(), std::ptr::null()) != 0 as HWND {
+                return ForegroundKind::Desktop;
+            }
+        }
+        ForegroundKind::Other
     }
 }
 
-/// Explorer(lar)da imlecin altındaki (veya tek seçili) dönüştürülebilir dosyayı döndürür.
-/// Önce UI Automation ile imleç altındaki öğeyi, bulunamazsa tek seçili öğeyi kullanır.
+/// Explorer(lar)da veya Masaüstünde imlecin altındaki (veya tek seçili) dönüştürülebilir dosyayı döndürür.
+/// Önce UI Automation ile imleç altındaki öğeyi, Explorer'da bulunamazsa tek seçili öğeyi kullanır.
 #[cfg(windows)]
-fn single_convertible_selection(cursor: (i32, i32)) -> Option<String> {
+fn single_convertible_selection(cursor: (i32, i32), is_desktop: bool) -> Option<String> {
     let (cx, cy) = cursor;
-    let script = format!(r#"$mx = {cx}; $my = {cy}
+    let desktop_flag = if is_desktop { "$true" } else { "$false" };
+    let script = format!(r#"$mx = {cx}; $my = {cy}; $isDesktop = {desktop_flag}
 $sig=@'
 using System;
 using System.Runtime.InteropServices;
@@ -290,6 +316,31 @@ function Resolve-PathInWindow {{
 }}
 
 $nameHint = Get-ItemUnderCursorName $mx $my
+if ($isDesktop) {{
+  if (-not $nameHint) {{ exit 0 }}
+  $exts = @('pdf','docx','txt','md','markdown','html','htm','csv','json','xlsx','png','jpg','jpeg','webp','bmp','gif')
+  $desktopDirs = @(
+    [Environment]::GetFolderPath('Desktop'),
+    [Environment]::GetFolderPath('CommonDesktopDirectory')
+  ) | Where-Object {{ $_ -and (Test-Path -LiteralPath $_ -PathType Container) }} | Select-Object -Unique
+  foreach ($dir in $desktopDirs) {{
+    $direct = Join-Path $dir $nameHint
+    if (Test-Path -LiteralPath $direct -PathType Leaf) {{ $direct; exit 0 }}
+    try {{
+      $items = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue | Where-Object {{ -not $_.PSIsContainer }})
+      if (-not $items -or $items.Count -eq 0) {{ continue }}
+      $exact = @($items | Where-Object {{ $_.Name -ieq $nameHint }})
+      if ($exact.Count -eq 1) {{ $exact[0].FullName; exit 0 }}
+      $base = @($items | Where-Object {{ [System.IO.Path]::GetFileNameWithoutExtension($_.Name) -ieq $nameHint }})
+      if ($base.Count -eq 1) {{ $base[0].FullName; exit 0 }}
+      if ($base.Count -gt 1) {{
+        $conv = @($base | Where-Object {{ $e = $_.Extension.TrimStart('.').ToLowerInvariant(); $exts -contains $e }})
+        if ($conv.Count -eq 1) {{ $conv[0].FullName; exit 0 }}
+      }}
+    }} catch {{}}
+  }}
+  exit 0
+}}
 $candCursor=@(); $candSel=@()
 foreach ($win in (New-Object -ComObject Shell.Application).Windows()) {{
   try {{
@@ -352,7 +403,7 @@ if ($best) {{ $best; exit 0 }}
 }
 
 #[cfg(not(windows))]
-fn single_convertible_selection(_cursor: (i32, i32)) -> Option<String> {
+fn single_convertible_selection(_cursor: (i32, i32), _is_desktop: bool) -> Option<String> {
     None
 }
 

@@ -64,7 +64,7 @@ npx tauri build
   - `TXT`, `MD`, `HTML`, `CSV`, `JSON` ↔ `TXT`, `MD`, `HTML`, `DOCX`, `PDF`
   - `CSV` ↔ `JSON` ↔ `XLSX` (Excel) & Markdown tables
   - `PNG`, `JPG`, `WEBP`, `BMP`, `GIF` ↔ each other and `PDF`
-- **Explorer Radial Quick Picker:** **Left-click and hold (~450 ms, without dragging)** on a single convertible file in **Windows File Explorer** to open a circular format picker right at your cursor and convert the file directly into your Downloads folder. Only triggers in File Explorer — never interrupts games or other apps.
+- **Explorer & Desktop Radial Quick Picker:** **Left-click and hold (~450 ms, without dragging)** on a single convertible file in **Windows File Explorer** or on the **Windows Desktop** to open a circular format picker right at your cursor and convert the file directly into your Downloads folder. Only triggers in File Explorer and on the Desktop — never interrupts games or other apps.
 
 ### 5. Encrypted Password Vault & Clipboard History
 - **Encrypted Local Vault:** Stores credentials in `vault.dat` encrypted with **Argon2id + AES-256-GCM**. Supports either a user-chosen master password or a random key stored in **Windows Credential Manager**; decrypted entries remain in memory only while the vault is unlocked.
