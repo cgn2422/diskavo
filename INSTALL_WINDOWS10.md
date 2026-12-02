@@ -1,98 +1,95 @@
-# Diskavo — Windows 10 Kurulum ve İlk Kullanım Kılavuzu
+# Diskavo — Windows 10/11 Installation & Getting Started Guide
 
-Bu belge, **Diskavo** uygulamasını Windows 10 üzerinde ilk kez kuracak ve çalıştıracak kullanıcılar için hazırlanmıştır.
+This guide covers installing, running, and building **Diskavo** on Windows 10 and Windows 11 (64-bit).
 
 ---
 
 > [!WARNING]
-> ### 🛡️ Windows 10 Güvenlik Notu (Destek Sonu Uyarısı)
-> Microsoft, Windows 10 Home ve Pro sürümleri için resmi genel desteğini sonlandırmıştır. 
-> Diskavo, Windows 10 üzerinde sorunsuz çalışmak üzere yerel olarak optimize edilmiş olmakla birlikte, sistem güvenliğinizi korumak için:
-> - İşletim sisteminizi en son güvenlik yamalarıyla güncel tutunuz.
-> - Bilinmeyen kaynaklardan indirilen çalıştırılabilir dosyaları (.exe) dikkatle inceleyiniz.
-> - Diskavo'nun çevrimdışı çalışma garantisi sayesinde hiçbir veriniz dış ağlara aktarılmaz.
+> ### Windows 10 Security Note (End of Support)
+> Microsoft has ended standard public support for Windows 10 Home and Pro.
+> While Diskavo is natively optimized to run smoothly on Windows 10, to protect your system:
+> - Keep your OS updated with the latest available security patches.
+> - Only download executable installers (`.exe`) from trusted sources (such as the official GitHub Releases page).
+> - Because Diskavo is offline-first, none of your file names, paths, or contents are ever transmitted to external servers.
 
 ---
 
-## 📋 Sistem Gereksinimleri
+## System Requirements
 
-- **İşletim Sistemi:** Windows 10 (Sürüm 2004, Derleme 19041 veya daha yenisi) ya da Windows 11 (64-bit).
-- **İşlemci:** x86_64 mimarisi (Intel / AMD 64-bit).
-- **Bellek (RAM):** En az 512 MB boş bellek.
-- **Disk Alanı:** Uygulama için ~20 MB boş alan.
-- **WebView2 Çalışma Zamanı:** Windows 10'da varsayılan olarak Microsoft Edge ile birlikte gelir (`Evergreen WebView2 Runtime`).
-
----
-
-## 🚀 Çalıştırma Yöntemleri
-
-### Yöntem 1: Hazır Derlenmiş Binary ile Doğrudan Çalıştırma (En Kolay)
-
-Diskavo, taşınabilir (portable) bağımsız bir `.exe` olarak çalışabilir:
-
-1. `src-tauri/target/release/diskavo.exe` (veya `src-tauri/target/debug/diskavo.exe`) dosyasını dilediğiniz bir klasöre kopyalayın (örneğin Masaüstü veya `C:\Program Files\Diskavo`).
-2. `diskavo.exe` dosyasına çift tıklayarak uygulamayı başlatın.
-3. Uygulama herhangi bir kurulum sihirbazı veya internet bağlantısı gerektirmeden hemen açılacaktır.
+- **OS:** Windows 10 (Version 2004, Build 19041 or newer) or Windows 11 (64-bit).
+- **CPU:** x86_64 (Intel / AMD 64-bit).
+- **Memory (RAM):** At least 512 MB available RAM.
+- **Disk Space:** ~20 MB free space for the app.
+- **WebView2 Runtime:** Included with Microsoft Edge on Windows 10/11 (`Evergreen WebView2 Runtime`).
 
 ---
 
-### Yöntem 2: Kaynak Koddan Geliştirici Modunda Çalıştırma veya Yeniden Derleme
+## Installation & Running
 
-Eğer uygulamayı kaynak kodundan kendiniz derlemek veya geliştirmek isterseniz:
+### Option 1: Prebuilt Installer (Recommended)
+1. Download `Diskavo_1.0.0_x64-setup.exe` from the **[GitHub Releases](https://github.com/Cagan2112/diskavo/releases/latest)** page.
+2. Run the installer and follow the on-screen steps.
+3. Launch **Diskavo** from the Start Menu or desktop shortcut.
 
-#### Gereksinimler:
-1. **Node.js:** [https://nodejs.org](https://nodejs.org) (v18 veya daha yeni sürüm)
-2. **Rust & Cargo:** [https://rust-lang.org](https://rust-lang.org) (1.80 veya daha yeni sürüm)
-3. **C++ Derleme Araçları:** Visual Studio Build Tools (C++ Masaüstü Geliştirme iş yükü)
+### Option 2: Portable Binary
+Diskavo can also run as a standalone portable executable:
+1. Copy `src-tauri/target/release/diskavo.exe` to any folder (e.g., Desktop or `C:\Program Files\Diskavo`).
+2. Double-click `diskavo.exe` to start immediately with no wizard or internet connection required.
 
-#### Adım Adım Komutlar:
+---
 
-1. **Çalışma Dizinine Gidin:**
+### Option 3: Build from Source
+
+#### Prerequisites
+1. **Node.js:** https://nodejs.org (v18 or newer)
+2. **Rust & Cargo:** https://rust-lang.org (1.80 or newer)
+3. **C++ Build Tools:** Visual Studio Build Tools (*Desktop development with C++* workload)
+
+#### Step-by-Step Commands
+
+1. **Enter the project directory:**
    ```powershell
    cd diskavo
    ```
 
-2. **Arayüz Bağımlılıklarını Kurun:**
+2. **Install frontend dependencies:**
    ```powershell
    npm install
    ```
 
-3. **Arayüzü Derleyin:**
+3. **Build the frontend:**
    ```powershell
    npm run build
    ```
 
-4. **Testleri Çalıştırın:**
+4. **Run Rust tests:**
    ```powershell
    cd src-tauri
    cargo test
    cd ..
    ```
 
-5. **Release Sürümünü Derleyin:**
+5. **Build the release binary and installer:**
    ```powershell
-   cd src-tauri
-   cargo build --release
-   cd ..
+   npx tauri build
    ```
-   Derlenen optimize edilmiş dosya `src-tauri\target\release\diskavo.exe` konumunda üretilecektir.
+   The optimized binary is created at `src-tauri\target\release\diskavo.exe`, and installers are placed in `src-tauri\target\release\bundle\`.
 
 ---
 
-## 🧭 İlk Kullanım Adımları
+## First-Time Usage
 
-1. **Genel Bakış Ekranı:**
-   - Uygulama açıldığında bilgisayarınıza bağlı tüm sabit ve harici sürücüler listelenir.
-   - Sürücünüzün doluluk oranını inceleyebilir ve doğrudan *"Bu Sürücüyü Analiz Et"* düğmesine basabilirsiniz.
+1. **Overview:**
+   - Displays all connected local and removable drives with usage meters.
+   - Click *"Analyze This Drive"* on any drive to start immediately.
 
-2. **Disk Analizi Ekranı:**
-   - Dilerseniz *"Gözat"* butonuna basarak yalnızca belirli bir klasörü (örneğin `Downloads` veya `Videolar`) seçebilirsiniz.
-   - *"Taramayı Başlat"* butonuna bastığınızda klasör hiyerarşisi taranır; en büyük klasörler listelenir.
+2. **Disk Analysis:**
+   - Click *"Browse"* to pick a specific folder (such as `Downloads` or `Videos`), or scan an entire drive.
+   - Click *"Start Scan"* to view the folder hierarchy and largest files.
 
-3. **Yinelenen Dosyaları Bulma:**
-   - *"Yinelenenler"* sekmesinden bir klasör seçip minimum dosya boyutunu belirleyin (örneğin >1 MB).
-   - SHA-256 hash kontrolü ile tıpatıp aynı olan dosyaları görün.
-   - *"En Yeniyi Koru"* veya *"En Eskiyi Koru"* şablonunu seçerek kopyaları karantinaya taşıyın.
+3. **Duplicate Finder:**
+   - Open *"Duplicates"*, choose a folder and minimum file size (e.g., `> 1 MB`).
+   - Review exact SHA-256 content matches and use *"Keep Newest"* or *"Keep Oldest"* to move duplicates to Quarantine.
 
-4. **Karantina ve Geri Alma:**
-   - Taşınan dosyaları dilediğiniz zaman *"Karantina & Geri Alma"* sekmesinden görebilir, tek tıkla orijinal konumuna geri yükleyebilirsiniz.
+4. **Quarantine & Undo:**
+   - Review all quarantined files at any time under *"Quarantine & Undo"* and restore them to their original locations in one click.

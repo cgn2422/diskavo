@@ -1,81 +1,81 @@
-# Diskavo — Güvenlik Tasarımı ve Risk Sınıflandırması
+# Diskavo — Security Design and Risk Classification
 
-Bu belge, **Diskavo** uygulamasının mimari güvenlik prensiplerini, risk sınıflarını, işletim sistemi bütünlüğü korumalarını ve veri gizliliği standartlarını açıklar.
-
----
-
-## 1. Temel Güvenlik Prensipleri
-
-1. **Varsayılan Mod Salt Okunurdur:** Tarama ve analiz aşamalarında hiçbir dosya değiştirilmez, taşınmaz veya silinmez.
-2. **Kullanıcı Onayı Olmadan Asla Eylem Yok:** Tek bir dosyanın dahi karantinaya alınması veya silinmesi için kullanıcının açık onayı şarttır.
-3. **Karantina Önceliği:** Doğrudan ve geri döndürülemez kalıcı silme yerine tüm dosyalar öncelikle karantina kasasına taşınır.
-4. **Sıfır Telemetri ve Yerel İzolasyon:** Ağ soketleri oluşturulmaz; kullanıcı dosya adları, içerikleri veya sistem bilgisi hiçbir uzak sunucuya aktarılmaz.
+This document describes the architectural security principles, risk tiers, operating system integrity protections, and data privacy standards of **Diskavo**.
 
 ---
 
-## 2. Risk Sınıflandırması
+## 1. Core Security Principles
 
-| Risk Sınıfı | Tanım | Konum / Hedef Örnekleri | Varsayılan Durum |
+1. **Read-Only by Default:** During scanning and analysis, no file is modified, moved, or deleted.
+2. **Never Act Without User Approval:** Even moving a single file to quarantine or deleting it requires explicit user confirmation.
+3. **Quarantine First:** Instead of immediate irreversible deletion, files are moved to the local quarantine vault first.
+4. **Zero Telemetry & Local Isolation:** Diskavo never transmits file names, paths, contents, or system information to any remote server. The sole optional network feature is the opt-in Speed Test page (which exchanges meaningless test payloads with Cloudflare only when you press Start).
+
+---
+
+## 2. Risk Classification
+
+| Risk Level | Definition | Example Locations / Targets | Default State |
 |---|---|---|---|
-| **Düşük Risk (Low)** | Güvenli olduğu doğrulanmış eski geçici dosyalar | `%TEMP%` (24 saatten eski), Crash Dumps (`.dmp`), DirectX Shader Cache | Seçili |
-| **Orta Risk (Medium)** | Uygulama ve web tarayıcı önbellekleri | Chrome/Edge web önbelleği, NPM cache | Seçili Değil (Kullanıcı seçer, açık etki uyarısı verilir) |
-| **Yüksek Risk (High)** | Kişisel veri içerebilecek eski kullanıcı dosyaları | `Downloads` (30 günden eski dosyalar) | Seçili Değil (Onay penceresinde ayrı onay kutusu zorunlu) |
-| **Kritik / Engellenen (Critical)** | İşletim sistemi ve program çalıştırma bütünlüğü | `C:\Windows`, `System32`, `WinSxS`, `Program Files`, `bootmgr` | **KESİNLİKLE ENGELLİ** (Önerilemez, silinemez) |
+| **Low Risk** | Verified safe old temporary files | `%TEMP%` (older than 24h), App Crash Dumps (`.dmp`), DirectX Shader Cache, Windows Thumbnail Cache | Selected |
+| **Medium Risk** | Application and web browser caches | Chrome/Edge/Brave/Opera caches, NPM, Discord, Teams, Spotify caches | Unselected (user opts in; explicit impact notice shown) |
+| **High Risk** | Older user files that may contain personal data | `Downloads` (files older than 30 days) | Unselected (requires an extra confirmation checkbox in the modal) |
+| **Critical / Blocked** | Operating system and program execution integrity | `C:\Windows`, `System32`, `WinSxS`, `Program Files`, `bootmgr` | **HARD BLOCKED** (never suggested, never deletable) |
 
 ---
 
-## 3. Sistem Koruma Mekanizmaları
+## 3. System Protection Mechanisms
 
-### 3.1. Kritik Dizin Filtresi (`FilesystemSafety::is_critical_system_path`)
-Kod tabanında yer alan güvenlik modülü, aşağıdaki konumları otomatik olarak kilitler:
-- **Sürücü kökünün hemen altındaki** sistem klasörleri (her sürücüde): `Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Recovery`, `System Volume Information`, `$Recycle.Bin`, `$Windows.~BT`, `$Windows.~WS`, `$WinREAgent`, `Boot`, `EFI`
-- Her derinlikte: `System32`, `SysWOW64`, `WinSxS`
-- Sürücü kök yolları (`C:\`, `D:\`, `\\?\C:\`)
-- Çekirdek ve önyükleme dosyaları: `pagefile.sys`, `swapfile.sys`, `hiberfil.sys`, `bootmgr`, `bootnxt`
-- Kayıt defteri kovanları: `NTUSER.DAT*`, `UsrClass.dat*`
-- Kullanıcıya özel hassas depolar: `Microsoft\Protect`, `Crypto`, `Credentials`, `Vault`, `SystemCertificates`
-- **Başka kullanıcıların profilleri** (`C:\Users\<başka>`). Yalnızca oturum açan kullanıcının profili ve `C:\Users\Public` işlenebilir; uygulama yönetici olarak çalışsa bile geçerlidir.
-- Diskavo'nun kendi veri klasörü (`%LOCALAPPDATA%\DiskavoData`: veritabanı, karantina, yedekler)
+### 3.1. Critical Path Filter (`FilesystemSafety::is_critical_system_path`)
+The core safety module automatically locks the following locations:
+- **Drive-root system folders** (on every drive): `Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `Recovery`, `System Volume Information`, `$Recycle.Bin`, `$Windows.~BT`, `$Windows.~WS`, `$WinREAgent`, `Boot`, `EFI`
+- At any depth: `System32`, `SysWOW64`, `WinSxS`
+- Drive root paths (`C:\`, `D:\`, `\\?\C:\`)
+- Core kernel and boot files: `pagefile.sys`, `swapfile.sys`, `hiberfil.sys`, `bootmgr`, `bootnxt`
+- Registry hives: `NTUSER.DAT*`, `UsrClass.dat*`
+- Sensitive per-user Windows stores: `Microsoft\Protect`, `Crypto`, `Credentials`, `Vault`, `SystemCertificates`
+- **Other users' profiles** (`C:\Users\<other>`). Only the signed-in user's profile and `C:\Users\Public` may be acted on — even when running as Administrator.
+- Diskavo's own data directory (`%LOCALAPPDATA%\DiskavoData`: database, quarantine, backups)
 
-Kontrol yol bileşenleri üzerinden yapılır ve hem verilen yola hem de **kanonik** yola uygulanır. Böylece 8.3 kısa adları (`C:\PROGRA~1`), göreli yollar ve `..` hileleri korumayı aşamaz. Kök-bağlı eşleşme sayesinde `D:\Projeler\boot` gibi kullanıcı klasörleri yanlışlıkla engellenmez.
+Checks run on path components against both the supplied path and its **canonical** path. This prevents 8.3 short names (`C:\PROGRA~1`), relative paths, and `..` traversal tricks from bypassing protection. Root-anchored matching ensures user folders like `D:\Projects\boot` are not falsely blocked.
 
-Bu yollara yönelik herhangi bir karantina veya silme isteği çekirdek motor düzeyinde derhal reddedilir (`GÜVENLİK ENGELİ`).
+Any quarantine or delete request targeting these paths is immediately rejected at the core engine level (`SECURITY BLOCK`).
 
-### 3.2. Sembolik Bağ ve Junction Döngüsü Koruması
-Windows üzerindeki kavşak noktaları (Junction / Reparse Point) veya dizin sembolik bağları (directory symlinks):
-- Tarayıcı tarafından tespit edilir (`FILE_ATTRIBUTE_REPARSE_POINT`).
-- Özyinelemeli (recursive) tarayıcı bu bağların içine girmez; böylece sonsuz döngüler ve seçilen alanın dışındaki kritik konumlara sıçramalar engellenir.
+### 3.2. Symlink and Junction Loop Protection
+Windows junctions (reparse points) and directory symbolic links:
+- Are detected by the scanner (`FILE_ATTRIBUTE_REPARSE_POINT`).
+- Are never entered during recursive traversal, preventing infinite loops and unintended jumps to critical paths outside the chosen scope.
 
-### 3.3. Yarış Durumu (Race Condition) ve Doğrulama
-Kullanıcı bir dosyayı karantinaya almak veya silmek istediğinde, işlemden milisaniyeler önce `FilesystemSafety::verify_file_for_action` tetiklenir:
-1. Dosyanın fiziksel olarak hâlâ var olduğu doğrulanır.
-2. Dosya boyutunun tarama anındaki boyutla uyuştuğu doğrulanır.
-3. Dosya değiştirilme zamanının tarama anındaki zamanla uyuştuğu doğrulanır.
-4. Dosyanın sembolik bağ veya reparse point olmadığı teyit edilir.
+### 3.3. Race-Condition Verification
+Milliseconds before quarantining or deleting a file, `FilesystemSafety::verify_file_for_action` verifies:
+1. The file still physically exists.
+2. Its current size matches the size observed during the scan.
+3. Its modification timestamp matches the timestamp observed during the scan.
+4. It is not a symbolic link or reparse point.
 
-Eğer dosya taramadan sonra başka bir program veya kullanıcı tarafından değiştirilmişse işlem güvenlik amacıyla iptal edilir.
+If another program or user modified the file after scanning, the operation is aborted for safety.
 
-Arayüz, karantina isteğiyle birlikte taramada görülen boyutu ve değiştirilme zamanını (`QuarantineRequest`) gönderir. Temizlik önerilerinde dosya listesi, onay anında backend tarafından aynı yaş/derinlik kurallarıyla yeniden toplanır; klasörlerin kendisi asla taşınmaz.
+The UI sends the scan-time size and modification time (`QuarantineRequest`) with every quarantine request. For cleanup candidates, the backend re-collects matching files at confirmation time using the same age/depth rules; folders themselves are never moved.
 
-### 3.4. Karantina ve Hedef Çakışma Koruması
-- Karantinaya alınan dosyanın SHA-256 hash değeri hesaplanır ve yerel SQLite veritabanına kaydedilir.
-- Karantina hedef adı `create_new` ile **atomik olarak rezerve edilir** (zaman damgası + sıra numarası). Aynı adlı iki dosya aynı milisaniyede taşınsa bile biri diğerinin üzerine yazamaz.
-- Farklı sürücüler arası taşımada kopya, kaynak silinmeden önce SHA-256 ile doğrulanır.
-- Veritabanı kaydı başarısız olursa taşıma geri alınır; karantinada kayıtsız dosya kalmaz.
-- Geri yüklemede karantinadaki dosyanın hash'i kayıtla karşılaştırılır; uyuşmazsa geri yükleme durdurulur (`BÜTÜNLÜK HATASI`).
-- Orijinal konum da atomik olarak rezerve edilir. Orada aynı isimde bir dosya varsa **üzerine yazılmaz**, kullanıcıya çakışma bildirilir.
-- Kalıcı silme yalnızca durumu `Quarantined` olan kayıtlara uygulanır.
-- Karantina **disk alanı açmaz**, yalnızca taşır. Alan kalıcı silmeden sonra açılır; arayüz bunu açıkça belirtir.
+### 3.4. Quarantine Integrity & Collision Protection
+- The SHA-256 hash of every quarantined file is computed and stored in the local SQLite database.
+- Quarantine destination filenames are **atomically reserved** via `create_new` (timestamp + sequence counter). Even two identically named files moved in the same millisecond cannot overwrite each other.
+- Cross-drive moves verify the destination copy with SHA-256 before removing the source.
+- If the database write fails, the file move is rolled back so no untracked files remain in quarantine.
+- On restore, the quarantined file's hash is compared against the database record; any mismatch aborts the restore (`INTEGRITY ERROR`).
+- The original restore path is also atomically reserved. If a file with the same name already exists there, it is **never overwritten** and a conflict error is reported.
+- Permanent deletion only applies to records in the `Quarantined` state.
+- Quarantine **does not free disk space**; it only relocates files. Space is reclaimed only after permanent deletion from Quarantine, and the UI states this clearly.
 
-### 3.5. Kabuk ve WebView Sertleştirmesi
-- `open_file` komutu çalıştırılabilir ve betik türlerini (`.exe`, `.msi`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.lnk`, `.reg` vb.) **açmaz**. Dosya listesindeki bir tıklama kod çalıştıramaz; bu dosyalar yalnızca Gezgin'de gösterilebilir.
-- Üretim derlemesinde katı bir İçerik Güvenlik Politikası (CSP) uygulanır: yalnızca uygulamanın kendi betik/stil dosyaları ve Tauri IPC kanalı izinlidir, harici kaynak yüklenemez.
+### 3.5. Shell & WebView Hardening
+- The `open_file` command refuses executable and script types (`.exe`, `.msi`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.lnk`, `.reg`, etc.). Clicking an item in a file list cannot execute code; such files can only be revealed in File Explorer.
+- Production builds enforce a strict Content Security Policy (CSP): only the app's bundled scripts/styles and the Tauri IPC channel are permitted; external resources cannot be loaded.
 
 ---
 
-## 4. Sahte Optimizasyon Özelliklerinin Reddi
+## 4. Rejection of Fake Optimization Features
 
-Diskavo aşağıdaki özellikleri bilinçli olarak **eklememiştir**:
-- **Registry Cleaner:** Microsoft resmi yönergelerine göre kayıt defterini rastgele temizlemek performansı artırmaz, sistem bileşenlerinin bozulmasına neden olur.
-- **RAM Cleaner / Booster:** Bellekteki sayfaları zorla disk belleğine (pagefile) boşaltarak anlık yalancı boş RAM gösterir; hemen ardından sistem diskten geri okuma yaptığı için yavaşlar.
-- **Arka Plan Servisi Kapatıcı:** Windows servislerinin kapatılması güvenlik açıklarına ve güncelleme hatalarına yol açar.
+Diskavo intentionally **omits** the following harmful or misleading features:
+- **Registry Cleaners:** Per Microsoft's official guidance, blindly cleaning the registry does not improve performance and frequently breaks system components.
+- **RAM Cleaners / Boosters:** Forcing memory pages out to the pagefile shows fake "free RAM" for a moment and then slows the system down as data is paged back in from disk.
+- **Background Service Killers:** Disabling arbitrary Windows services leads to security regressions and update failures.

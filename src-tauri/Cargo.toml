@@ -1,7 +1,7 @@
 [package]
 name = "diskavo"
 version = "1.0.0"
-description = "Diskavo - Disk analizi, güvenli temizlik ve hızlı kontrol paneli"
+description = "Diskavo - Local, safety-focused Windows disk analyzer, cleaner, and quick control panel"
 authors = ["Diskavo Team"]
 edition = "2021"
 
