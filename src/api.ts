@@ -259,6 +259,13 @@ export async function presentmonAvailable(): Promise<boolean> {
 export async function installPresentmon(): Promise<void> {
   await invoke('install_presentmon');
 }
+export async function hudFpsNeedsPermission(): Promise<boolean> {
+  if (!isTauri()) return false;
+  return await invoke<boolean>('hud_fps_needs_permission');
+}
+export async function grantFpsPermission(): Promise<void> {
+  await invoke('grant_fps_permission');
+}
 
 export async function getDrives(): Promise<DriveInfo[]> {
   if (!isTauri()) {

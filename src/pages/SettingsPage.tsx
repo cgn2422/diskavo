@@ -4,7 +4,7 @@ import { Card, Page, PageHeader, Select, Button, Switch, cx } from '../component
 import { ThemePreference, getThemePreference, setThemePreference } from '../theme';
 import { useI18n, Lang } from '../i18n';
 import { loadPrefs, savePrefs, Prefs } from '../store';
-import { setExplorerIntegration, explorerIntegrationStatus, hudGetConfig, hudSetConfig, HudConfig, presentmonAvailable, installPresentmon, getAutostart, setAutostart } from '../api';
+import { setExplorerIntegration, explorerIntegrationStatus, hudGetConfig, hudSetConfig, HudConfig, presentmonAvailable, installPresentmon, hudFpsNeedsPermission, grantFpsPermission, getAutostart, setAutostart } from '../api';
 
 const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
   <div className="grid grid-cols-[200px_1fr] gap-6 py-3 border-b border-line last:border-0">
@@ -28,6 +28,9 @@ export const SettingsPage: React.FC = () => {
   const [presentmon, setPresentmon] = useState<boolean | null>(null);
   const [installing, setInstalling] = useState(false);
   const [pmMsg, setPmMsg] = useState('');
+  const [fpsNeedsPerm, setFpsNeedsPerm] = useState(false);
+  const [grantingPerm, setGrantingPerm] = useState(false);
+  const [permMsg, setPermMsg] = useState('');
   const [autostart, setAutostartState] = useState(false);
 
   useEffect(() => {
@@ -35,6 +38,7 @@ export const SettingsPage: React.FC = () => {
     hudGetConfig().then(setHudState).catch(() => {});
     getAutostart().then(setAutostartState).catch(() => {});
     presentmonAvailable().then(setPresentmon).catch(() => setPresentmon(null));
+    hudFpsNeedsPermission().then(setFpsNeedsPerm).catch(() => {});
   }, []);
 
   const setHud = (updater: (h: HudConfig) => HudConfig) => {
@@ -271,7 +275,28 @@ export const SettingsPage: React.FC = () => {
                     </div>
                   )}
                   {presentmon === true && (
-                    <p className="text-caption text-success">{t('settings.hud.pmInstalled')}</p>
+                    <div className="space-y-2">
+                      <p className="text-caption text-success">{t('settings.hud.pmInstalled')}</p>
+                      {fpsNeedsPerm && (
+                        <div className="rounded-md border border-warning/40 bg-warning/10 p-2.5 space-y-2">
+                          <p className="text-caption text-fg">{t('settings.hud.fpsPermWarn')}</p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button size="sm" variant="secondary" loading={grantingPerm} onClick={async () => {
+                              setGrantingPerm(true); setPermMsg('');
+                              try {
+                                await grantFpsPermission();
+                                setPermMsg(t('settings.hud.fpsPermGranted'));
+                              } catch (e: any) {
+                                setPermMsg(String(e?.message ?? e));
+                              } finally {
+                                setGrantingPerm(false);
+                              }
+                            }}>{t('settings.hud.grantFpsPerm')}</Button>
+                            {permMsg && <span className="text-caption text-fg-muted">{permMsg}</span>}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

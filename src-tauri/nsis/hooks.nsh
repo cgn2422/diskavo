@@ -15,6 +15,8 @@
   MessageBox MB_YESNO|MB_ICONQUESTION "FPS sayacini kullanmak ister misiniz?$\r$\n$\r$\nIntel PresentMon (Intel, MIT lisansli) kurulumu sececeginizde sessizce kurulur.$\r$\nHayir derseniz HUD CPU/RAM/Disk/GPU gostermeye devam eder; isterseniz sonra$\r$\nAyarlar'dan kurabilirsiniz." IDNO deepclean_skip_pm
     DetailPrint "Intel PresentMon kurulumu secildi, winget ile kuruluyor..."
     ExecWait 'winget install Intel.PresentMon -e --accept-source-agreements --accept-package-agreements --silent'
+    ; Windows 11'de PresentMon ETW erisimi icin kullaniciyi Performance Log Users (S-1-5-32-559) grubuna ekle
+    nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$sid = New-Object System.Security.Principal.SecurityIdentifier(\"S-1-5-32-559\"); $$grp = $$sid.Translate([System.Security.Principal.NTAccount]).Value.Split(\"\\\")[-1]; Add-LocalGroupMember -Group $$grp -Member \"$$env:USERDOMAIN\\$$env:USERNAME\" -ErrorAction SilentlyContinue"'
     DetailPrint "PresentMon kurulumu tamamlandi (basarisiz olursa HUD yine butun ozellikleriyle calisir)."
   deepclean_skip_pm:
 !macroend

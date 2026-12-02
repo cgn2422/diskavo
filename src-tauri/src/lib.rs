@@ -447,6 +447,8 @@ pub fn run() {
             commands::install_presentmon,
             crate::hud::hud_get_config,
             crate::hud::hud_set_config,
+            crate::hud::hud_fps_needs_permission,
+            crate::hud::grant_fps_permission,
             crate::vault::vault_status,
             crate::vault::vault_unlock,
             crate::vault::vault_lock,

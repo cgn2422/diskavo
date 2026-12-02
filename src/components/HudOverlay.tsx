@@ -9,6 +9,7 @@ export interface HudStats {
   gpu: number | null;
   fps: number | null;
   fps_available: boolean;
+  fps_needs_permission?: boolean;
 }
 
 export interface HudConfig {

@@ -41,6 +41,7 @@ pub struct HudStats {
     pub gpu: Option<f32>,
     pub fps: Option<f32>,
     pub fps_available: bool,
+    pub fps_needs_permission: bool,
 }
 
 static CONFIG: OnceLock<Mutex<HudConfig>> = OnceLock::new();
@@ -152,12 +153,29 @@ fn perf_probe() -> (Option<f32>, Option<f32>) {
 }
 
 /// FPS via PresentMon 2.x (console application) if installed; otherwise unavailable.
-/// Elevation is recommended but --timed capture works unelevated (process names may show as '<unknown>').
-static PRESENTMON_PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
-fn presentmon_path() -> &'static Option<std::path::PathBuf> {
-    PRESENTMON_PATH.get_or_init(|| {
-        // PresentMon 2.x: PresentMonConsoleApplication\PresentMon-<sürüm>-x64.exe
-        if let Ok(entries) = std::fs::read_dir(r"C:\Program Files\Intel\PresentMon\PresentMonConsoleApplication") {
+/// On Windows 11, PresentMon ETW capture requires either Administrator privileges
+/// or membership in `BUILTIN\Performance Log Users` (SID S-1-5-32-559).
+static PRESENTMON_PATH: OnceLock<Mutex<Option<std::path::PathBuf>>> = OnceLock::new();
+static FPS_NEEDS_PERMISSION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn reset_presentmon_cache() {
+    if let Some(m) = PRESENTMON_PATH.get() {
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    FPS_NEEDS_PERMISSION.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn fps_needs_permission() -> bool {
+    FPS_NEEDS_PERMISSION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn find_presentmon_on_disk() -> Option<std::path::PathBuf> {
+    // PresentMon 2.x: PresentMonConsoleApplication\PresentMon-<version>-x64.exe
+    for dir in [
+        r"C:\Program Files\Intel\PresentMon\PresentMonConsoleApplication",
+        r"C:\Program Files\Intel\PresentMon",
+    ] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
             let mut candidates: Vec<std::path::PathBuf> = entries
                 .flatten()
                 .map(|e| e.path())
@@ -174,19 +192,50 @@ fn presentmon_path() -> &'static Option<std::path::PathBuf> {
                 return Some(p);
             }
         }
-        for c in [
-            std::path::PathBuf::from(r"C:\Program Files\Intel\PresentMon\PresentMonConsoleApplication\PresentMon.exe"),
-            std::path::PathBuf::from(r"C:\Program Files (x86)\Intel\GPA\PresentMon.exe"),
-            std::path::PathBuf::from(r"C:\Program Files\Intel\PresentMon\PresentMon.exe"),
-            std::path::PathBuf::from(r"C:\Program Files\Intel\PresentMon\PresentMonApplication\PresentMon.exe"),
-            std::path::PathBuf::from("PresentMon.exe"),
-        ] {
-            if c.is_file() {
-                return Some(c);
+    }
+    for c in [
+        r"C:\Program Files\Intel\PresentMon\PresentMonConsoleApplication\PresentMon.exe",
+        r"C:\Program Files (x86)\Intel\GPA\PresentMon.exe",
+        r"C:\Program Files\Intel\PresentMon\PresentMon.exe",
+    ] {
+        let p = std::path::PathBuf::from(c);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    // Check %PATH% (including WinGet Links) for PresentMon console binaries
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let direct = dir.join("PresentMon.exe");
+            if direct.is_file() {
+                return Some(direct);
+            }
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for e in entries.flatten() {
+                    let p = e.path();
+                    let n = p.file_name().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    if n.starts_with("presentmon-") && n.ends_with(".exe") && p.is_file() {
+                        return Some(p);
+                    }
+                }
             }
         }
-        None
-    })
+    }
+    None
+}
+
+fn presentmon_path() -> Option<std::path::PathBuf> {
+    let lock = PRESENTMON_PATH.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref p) = *guard {
+        if p.is_file() {
+            return Some(p.clone());
+        }
+        *guard = None;
+    }
+    let found = find_presentmon_on_disk();
+    *guard = found.clone();
+    found
 }
 
 /// PresentMon 2.x CSV başlığından (Application, MsBetweenPresents|FrameTime) sütun indekslerini bulur.
@@ -321,7 +370,7 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
         "--v2_metrics",
     ])
     .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::null())
+    .stderr(std::process::Stdio::piped())
     .stdin(std::process::Stdio::null());
     #[cfg(windows)]
     {
@@ -334,7 +383,37 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
     };
     #[cfg(windows)]
     bind_child_to_kill_job(&child);
-    log_hud("presentmon: started");
+    log_hud(&format!("presentmon: started ({})", pm.display()));
+    if let Some(stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut err_reader = BufReader::new(stderr);
+            let mut ebuf = Vec::new();
+            let mut logged = 0usize;
+            loop {
+                ebuf.clear();
+                match err_reader.read_until(b'\n', &mut ebuf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                ebuf.retain(|b| *b != 0);
+                let line = String::from_utf8_lossy(&ebuf).trim().to_string();
+                if line.is_empty() { continue; }
+                let low = line.to_ascii_lowercase();
+                if low.contains("access denied")
+                    || low.contains("elevat")
+                    || low.contains("administrator")
+                    || low.contains("performance log users")
+                    || low.contains("permission")
+                {
+                    FPS_NEEDS_PERMISSION.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if logged < 10 {
+                    logged += 1;
+                    log_hud(&format!("presentmon stderr: {line}"));
+                }
+            }
+        });
+    }
     let stdout = child.stdout.take()?;
     let frames = frames.clone();
     std::thread::spawn(move || {
@@ -350,7 +429,10 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
                 Ok(_) => {}
             }
             buf.retain(|b| *b != 0);
-            let line = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string();
+            let line = String::from_utf8_lossy(&buf)
+                .trim_start_matches('\u{feff}')
+                .trim_end_matches(['\r', '\n'])
+                .to_string();
             if cols.is_none() {
                 if line.starts_with("Application,") {
                     cols = presentmon_columns(&line);
@@ -367,7 +449,11 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
             if ms <= 0.0 {
                 continue;
             }
-            if !logged_first { logged_first = true; log_hud(&format!("presentmon: first frame app={} ms={ms}", parts[ia])); }
+            if !logged_first {
+                logged_first = true;
+                FPS_NEEDS_PERMISSION.store(false, std::sync::atomic::Ordering::Relaxed);
+                log_hud(&format!("presentmon: first frame app={} ms={ms}", parts[ia]));
+            }
             let now = Instant::now();
             let mut q = frames.lock().unwrap_or_else(|e| e.into_inner());
             q.push_back((now, parts[ia].to_string(), ms));
@@ -399,8 +485,8 @@ pub fn spawn_fps_sampler() {
                     }
                 }
                 if child.is_none() && Instant::now() >= retry_at {
-                    if let Some(pm) = presentmon_path().as_ref() {
-                        child = start_presentmon(pm, &frames);
+                    if let Some(pm) = presentmon_path() {
+                        child = start_presentmon(&pm, &frames);
                         if child.is_none() {
                             retry_at = Instant::now() + std::time::Duration::from_secs(30);
                         }
@@ -464,7 +550,15 @@ impl HudManager {
                 } else {
                     0.0
                 };
-                let stats = HudStats { cpu, ram, disk, gpu, fps, fps_available: presentmon_path().is_some() };
+                let stats = HudStats {
+                    cpu,
+                    ram,
+                    disk,
+                    gpu,
+                    fps,
+                    fps_available: presentmon_path().is_some(),
+                    fps_needs_permission: fps_needs_permission(),
+                };
                 let _ = app.emit("hud-stats", stats);
             }
             // Tam ekran oyunlar kendi pencerelerini "en üstte" yapar; HUD'ı her saniye en üstte yeniden iddia et (odak almadan)
@@ -551,6 +645,48 @@ fn position_window(app: &AppHandle, corner: &str) -> Result<(), String> {
         _ => (pos.x + size.width as i32 - win_w - margin_x, pos.y + size.height as i32 - win_h - margin_y),
     };
     w.set_position(tauri::LogicalPosition::new(x as f64 / scale, y as f64 / scale)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn hud_fps_needs_permission() -> bool {
+    fps_needs_permission()
+}
+
+/// Adds the current Windows user to `BUILTIN\Performance Log Users` (SID S-1-5-32-559)
+/// via a single elevated UAC prompt so PresentMon FPS capture works on Windows 11
+/// without needing to run Diskavo as Administrator every time.
+#[tauri::command]
+pub async fn grant_fps_permission() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let res = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            let inner = "$sid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-559'); \
+                         $grp = $sid.Translate([System.Security.Principal.NTAccount]).Value.Split('\\')[-1]; \
+                         Add-LocalGroupMember -Group $grp -Member \"$env:USERDOMAIN\\$env:USERNAME\" -ErrorAction SilentlyContinue";
+            let outer = format!(
+                "Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList '-NoProfile','-NonInteractive','-Command','{}'",
+                inner.replace('\'', "''")
+            );
+            let mut cmd = std::process::Command::new("powershell");
+            cmd.args(["-NoProfile", "-NonInteractive", "-Command", &outer]);
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+            let status = cmd.status().map_err(|e| e.to_string())?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(crate::i18n::t(
+                    "Yönetici onayı iptal edildi veya izin verilemedi.",
+                    "Administrator approval was cancelled or permission could not be granted.",
+                ))
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        return res;
+    }
+    #[cfg(not(windows))]
+    Ok(())
 }
 
 #[tauri::command]

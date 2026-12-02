@@ -132,6 +132,7 @@ pub async fn install_presentmon() -> Result<(), String> {
     .map_err(|e| format!("winget çalıştırılamadı: {}", e))?;
 
     if output.status.success() {
+        crate::hud::reset_presentmon_cache();
         Ok(())
     } else {
         let err = String::from_utf8_lossy(&output.stderr);
