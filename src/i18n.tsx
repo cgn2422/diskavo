@@ -1402,11 +1402,17 @@ interface I18nCtx { lang: Lang; setLang: (l: Lang) => void; t: (k: string) => st
 const Ctx = createContext<I18nCtx | null>(null);
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [lang, setLangState] = useState<Lang>(() => (localStorage.getItem(KEY) as Lang) || 'tr');
-  // Backend strings follow the same language; send it once at startup and on every change.
-  useEffect(() => { void setBackendLanguage(lang); }, [lang]);
+  const [lang, setLangState] = useState<Lang>(() => {
+    const saved = localStorage.getItem(KEY);
+    return saved === 'tr' || saved === 'en' ? saved : 'en';
+  });
+  // Backend strings and <html lang> follow the same language; sync once at startup and on every change.
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    void setBackendLanguage(lang);
+  }, [lang]);
   const setLang = (l: Lang) => { setLangState(l); localStorage.setItem(KEY, l); };
-  const t = (k: string) => dict[lang][k] ?? dict.tr[k] ?? k;
+  const t = (k: string) => dict[lang][k] ?? dict.en[k] ?? dict.tr[k] ?? k;
   const value = useMemo(() => ({ lang, setLang, t }), [lang]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 };

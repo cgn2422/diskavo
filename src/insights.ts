@@ -32,7 +32,7 @@ export function daysSince(timestampSec: number): number {
 
 export function formatAge(timestampSec: number, t?: (k: string) => string): string {
   const d = daysSince(timestampSec);
-  const local = typeof localStorage !== 'undefined' && localStorage.getItem('deepclean_lang') === 'en' ? 'en' : 'tr';
+  const local = typeof localStorage !== 'undefined' && localStorage.getItem('deepclean_lang') === 'tr' ? 'tr' : 'en';
   const trLocal = local === 'tr';
   if (!t) {
     // No t() given (test/legacy): pick from localStorage language

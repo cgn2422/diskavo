@@ -2,16 +2,16 @@
 //! startup and whenever the user changes the language in Settings. Everything
 //! the backend generates for the UI goes through `t(tr, en)`.
 //!
-//! Default is Turkish (same as the frontend default) so existing tests and
-//! existing installs keep behaving identically until the frontend sends the
-//! current language.
+//! Default is English (same as the frontend default) so first-time launches,
+//! the tray menu, and early backend messages start in English until the user
+//! selects another language in Settings.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-static LANG: AtomicU8 = AtomicU8::new(0); // 0 = tr, 1 = en
+static LANG: AtomicU8 = AtomicU8::new(1); // 0 = tr, 1 = en
 
 pub fn set_language(code: &str) {
-    let v = if code.eq_ignore_ascii_case("en") { 1 } else { 0 };
+    let v = if code.eq_ignore_ascii_case("tr") { 0 } else { 1 };
     LANG.store(v, Ordering::SeqCst);
 }
 
@@ -34,16 +34,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_turkish() {
-        assert!(!is_en());
-        assert_eq!(t("Merhaba", "Hello"), "Merhaba");
-    }
-
-    #[test]
-    fn set_english_flips() {
+    fn default_is_english() {
         set_language("en");
         assert!(is_en());
         assert_eq!(t("Merhaba", "Hello"), "Hello");
+    }
+
+    #[test]
+    fn set_turkish_flips() {
         set_language("tr");
+        assert!(!is_en());
+        assert_eq!(t("Merhaba", "Hello"), "Merhaba");
+        set_language("en");
     }
 }

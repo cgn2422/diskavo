@@ -1,110 +1,106 @@
 # Diskavo
 
-**Diskavo**, Windows 10 ve Windows 11 için Rust + Tauri 2 ile geliştirilmiş, **%100 yerel**, **çevrimdışı** ve **güvenlik odaklı** bir disk analizi, temizlik, dosya düzenleme ve hızlı sistem kontrol uygulamasıdır.
+**Diskavo** is a **100% local**, **offline-first**, and **safety-focused** Windows 10/11 desktop utility built with **Rust + Tauri 2 + React**. It combines disk analysis, transparent cleanup, smart file organization, offline file conversion, an encrypted password vault, and a game-friendly quick control panel in a single lightweight app.
 
-> **Temel tasarım ilkesi:** *"Önce analiz et, etkilenecek dosyaları göster, riskini açıkla, kullanıcı onaylasın, sonra işlem yap."*
-> Diskavo asla tek tıkla her şeyi körü körüne silen veya sisteme zarar veren "sahte optimizasyon" araçlarından değildir.
+> **Core design principle:** *"Analyze first, show the exact affected files, explain the risk, ask for approval, then act."*
+> Diskavo never silently deletes files in one click and contains zero fake optimizations (no registry cleaners, RAM boosters, or random service killers).
 
 ---
 
-## İndirme ve Kurulum
+## Download & Installation
 
-### Hazır Kurulum (Önerilen)
-En güncel Windows (x64) kurulum dosyasını (`Diskavo_1.0.0_x64-setup.exe`) **[Releases](https://github.com/Cagan2112/diskavo/releases/latest)** sayfasından indirip çalıştırabilirsiniz.
+### Prebuilt Windows Installer (Recommended)
+Download `Diskavo_1.0.0_x64-setup.exe` from the **[Latest Release](https://github.com/Cagan2112/diskavo/releases/latest)** page and run it.
 
-### Kaynak Koddan Derleme
-Gereksinimler: **Node.js 18+**, **Rust & Cargo 1.80+**, **Visual Studio Build Tools (C++ Masaüstü Geliştirme)**.
+### Build from Source
+Requirements: **Node.js 18+**, **Rust & Cargo 1.80+**, **Visual Studio Build Tools (Desktop development with C++)**.
 
 ```powershell
-# 1. Bağımlılıkları kurun
+# 1. Install frontend dependencies
 npm install
 
-# 2. Geliştirici modunda çalıştırın
+# 2. Run in development mode
 npx tauri dev
 
-# 3. Release ve kurulum paketi (NSIS / MSI) oluşturun
+# 3. Build release binary and NSIS / MSI installers
 npx tauri build
 ```
 
-Detaylı Windows 10 kurulum adımları için [INSTALL_WINDOWS10.md](./INSTALL_WINDOWS10.md) dosyasına bakabilirsiniz.
-
 ---
 
-## Tüm Özellikler
+## Features
 
-### 1. Disk Analizi ve Depolama İçgörüleri
-- **Kullanıcı Kontrollü Tarama & Yönetici Tarama:** Tüm diski zorla taramak yerine seçtiğiniz sürücü veya klasörü çoklu iş parçacığıyla tarar; erişim kısıtlı sistem klasörleri için isteğe bağlı Yönetici (Admin) tarama desteği sunar.
-- **Hiyerarşik Alan Dağılımı & Büyük Dosyalar:** Toplam/kullanılan/boş alan grafikleri, en büyük klasörler ve büyük dosyalar anında listelenir; uzantı, kategori (Video, Ses, Arşiv, Belge, Görsel, Kod vb.), boyut ve değiştirilme tarihine göre filtrelenebilir.
-- **Yüksek Hata Toleransı & Döngü Koruması:** `Access Denied`, kilitli dosyalar ve uzun yollarda çökmez; symlink/junction döngülerini ve volume atlamalarını engeller.
-- **Yinelenen Dosya Bulucu (3 Aşamalı Deduplication):**
-  1. Boyut gruplaması ile hızlı eleme,
-  2. İlk 4 KB SHA-256 ön-özet kontrolü,
-  3. Yalnızca eşleşen adaylar için 64 KB akışlı (streaming) tam SHA-256 — dev dosyalar RAM'e yüklenmez.
-  - Dosya adından bağımsız içerik eşitliği bulur; asla otomatik silmez ("En Yeniyi Koru", "En Eskiyi Koru" veya manuel seçim).
-- **Boş Klasörler:** Gereksiz boş klasör ağaçlarını tespit edip kontrollü biçimde temizlemenizi sağlar.
-- **Büyüme Analizi & Zaman Makinesi:** Önceki taramalarla karşılaştırma yaparak zaman içinde hangi klasörlerin büyüdüğünü ve depolama değişimini takip eder.
+### 1. Disk Analysis & Storage Insights
+- **User-Controlled & Admin Scanning:** Scans only the drive or folder you pick using multi-threaded traversal, with optional Administrator (elevated) scan support for restricted system folders.
+- **Hierarchical Breakdown & Large Files:** Displays total/used/free space charts, largest folders, and largest files with instant filtering by extension, category (Video, Audio, Archive, Document, Image, Code, etc.), size, and last-modified date.
+- **Fault-Tolerant & Loop-Safe:** Handles `Access Denied`, locked files, and long paths without crashing; prevents symlink/junction loops and cross-volume traversal.
+- **3-Stage Streaming Duplicate Finder:**
+  1. Size grouping to eliminate unique sizes immediately,
+  2. First-4 KB SHA-256 pre-hash filter,
+  3. 64 KB streaming full SHA-256 only for matching candidates — multi-GB files are never loaded into RAM.
+  - Matches by content regardless of filename and never auto-deletes (*Keep Newest*, *Keep Oldest*, or manual selection).
+- **Empty Folders, Growth Analysis & Time Machine:** Finds empty folder trees, tracks folder growth across past scans, and compares historical storage snapshots.
 
-### 2. Güvenli Temizlik, Bakım ve Düzenleme
-- **Risk Seviyeli Şeffaf Temizlik:**
-  - **Düşük Risk (Güvenli):** 24 saatten eski geçici dosyalar (`%TEMP%`), çökme dökümleri (`.dmp`), DirectX gölgelendirici önbellekleri.
-  - **Orta Risk (Önbellek):** Chrome, Edge, Brave ve NPM önbellekleri — açık etki açıklamasıyla birlikte, varsayılan olarak seçili değildir.
-  - **Yüksek Risk (Ayrı Onay):** İndirilenler (`Downloads`) klasöründeki eski dosyalar; ayrı onay kutusu işaretlenmeden işlem başlamaz.
-  - **Motor Düzeyinde Koruma:** `C:\Windows` (`System32`, `WinSxS`, `Installer`), `Program Files`, `ProgramData`, `$Recycle.Bin`, kayıt defteri kovanları, kimlik bilgisi depoları ve başka kullanıcı profilleri kanonik yol doğrulamasıyla (8.3 kısa yol hilelerine karşı korumalı) kesin olarak engellenir.
-- **Sağlık Kontrolü & Depolama Asistanı (Depolama Dedektifi):** Tamamen yerel çalışan akıllı asistan; yazım hatalarını (eksik/fazla/yer değiştirmiş harf, yan tuş karışması, bitişik yazım) anlayarak depolama sorularınızı yanıtlar ve temizlik önerileri sunar.
-- **Akıllı Dosya Düzenleyici:** İnternet veya yapay zeka modeli gerektirmeden seçilen klasördeki dosyaları türlerine göre (Faturalar, Sözleşmeler, Görseller, Belgeler vb.) sınıflandırır. Alt klasörlere dokunmaz, önce önizleme planı gösterir, `fs::rename` ile güvenli taşır ve tüm işlemleri `organizer_history.json` üzerinden **tek tıkla geri alınabilir** kılar.
-- **Başlangıç Programları Yöneticisi:** Registry `Run`/`RunOnce` (HKCU, HKLM, WOW6432Node) ve Başlangıç klasörlerini tarar; devre dışı bırakılan kayıtları yedekler ve tek tıkla geri yükler. Windows güvenlik bileşenleri ve Diskavo'nun kendisi koruma altındadır.
-- **Uygulama Kaldırma ve Kalıntı Temizleyici:** Kurulu uygulamaları listeler ve kaldırma sonrasında kalan klasör/kayıt kalıntılarını tespit eder.
+### 2. Transparent, Risk-Tiered Cleanup & Maintenance
+- **Low Risk (Safe):** User Temp files older than 24 hours (`%TEMP%`), app crash dumps (`.dmp`), DirectX shader cache, and Windows thumbnail cache.
+- **Medium Risk (Cache, opt-in):** Chrome, Edge, Brave, and Opera Web/Code/GPU caches, NPM cache, Discord cache/GPU cache, Microsoft Teams cache, and Spotify cache — clearly explains impact and is unchecked by default.
+- **High Risk (Separate Explicit Approval):** Files older than 30 days in `Downloads`; requires an extra confirmation checkbox before running.
+- **Engine-Level Protection:** `C:\Windows` (`System32`, `WinSxS`, `Installer`), `Program Files`, `ProgramData`, `$Recycle.Bin`, registry hives, credential stores, and other users' profiles are hard-blocked using canonical path checks (immune to 8.3 short-path bypasses).
+- **Storage Detective (Local Assistant) & Health Check:** Fully offline natural-language storage assistant with typo tolerance (missing/extra/swapped letters, adjacent-key typos, compound queries) that answers storage questions directly from your scan data.
+- **Smart File Organizer:** 100% local (no cloud or AI model downloads) file classifier for Documents, Invoices, Contracts, Images, etc. Leaves existing subfolders untouched, shows a full preview plan before moving anything via `fs::rename`, avoids filename collisions, and logs every move to `organizer_history.json` for **one-click undo**.
+- **Startup Programs Manager:** Scans Registry `Run`/`RunOnce` (HKCU, HKLM, WOW6432Node) and Startup folders, backs up disabled items for one-click restore, and protects Windows security components and Diskavo itself.
+- **App Uninstaller & Leftover Finder:** Lists installed applications and scans for leftover folders/entries after uninstalling.
 
-### 3. Karantina, Geri Alma ve Raporlama
-- **Doğrudan Silme Yerine Karantina:** Seçilen dosyalar `%LOCALAPPDATA%\DiskavoData\Quarantine\` altına benzersiz adlarla taşınır. Sürücüler arası taşımalar SHA-256 ile doğrulanır; işlem anında dosya değiştiyse yarış durumu (race condition) koruması işlemi durdurur.
-- **Çakışma Korumalı Geri Yükleme & Çift Onaylı Kalıcı Silme:** Geri yüklerken mevcut dosyaların üzerine yazmaz; kalıcı silme yalnızca ikinci açık onay ile uygulanır.
-- **Raporlama ve Geçmiş:** Tüm taramalar yerel SQLite veritabanında tutulur; UTF-8 BOM destekli Excel uyumlu **CSV** ve yapılandırılmış **JSON** olarak dışa aktarılabilir.
+### 3. Quarantine, Undo & Reporting
+- **Quarantine Instead of Direct Delete:** Moves selected files to `%LOCALAPPDATA%\DiskavoData\Quarantine\` with atomic unique filenames so identically named files never overwrite each other.
+- **Integrity & Race-Condition Protection:** Verifies cross-drive copies and restores with SHA-256; checks file size and modification time before moving and aborts if the file changed since the scan.
+- **Collision-Safe Restore & Double-Confirmed Permanent Delete:** Never overwrites existing files on restore; permanent deletion requires an explicit second confirmation.
+- **Local History & Reports:** Stores scan and audit history in a local SQLite database; exports to Excel-compatible **CSV** (UTF-8 BOM), structured **JSON**, and **PDF**.
 
-### 4. Üretkenlik ve Sistem Araçları
-- **Çevrimdışı Dosya Dönüştürücü:** Harici program veya bulut olmadan tamamen yerelde dosya dönüştürür:
+### 4. Offline File Converter & Radial Quick Picker
+- **Fast Local Converter:** Converts files completely offline with zero external tools or cloud uploads:
   - `PDF` → `TXT`, `DOCX`, `MD`, `HTML`
   - `DOCX` → `TXT`, `MD`, `HTML`, `PDF`
   - `TXT`, `MD`, `HTML`, `CSV`, `JSON` ↔ `TXT`, `MD`, `HTML`, `DOCX`, `PDF`
-  - `CSV` ↔ `JSON` ↔ `XLSX` (Excel) ve Markdown tablosu
-  - `PNG`, `JPG`, `WEBP`, `BMP`, `GIF` ↔ birbirleri ve `PDF`
-- **Radyal Hızlı Dönüştürücü:** Windows Gezgini'nde dönüştürülebilir tek bir dosyaya sağ tıkı ~2 saniye basılı tuttuğunuzda imleçte yuvarlak seçici açılır ve seçilen biçime anında dönüştürür (oyunlarda veya diğer uygulamalarda devreye girmez).
-- **İnternet Hız Testi:** Cloudflare uç noktalarıyla canlı kadran üzerinden Ping, Jitter, İndirme ve Yükleme ölçümü; oyun / 4K akış / görüntülü görüşme uygunluk değerlendirmesi ve geçmiş kaydı. *(Uygulamada internete çıkan tek modüldür ve yalnızca siz başlattığınızda çalışır.)*
+  - `CSV` ↔ `JSON` ↔ `XLSX` (Excel) & Markdown tables
+  - `PNG`, `JPG`, `WEBP`, `BMP`, `GIF` ↔ each other and `PDF`
+- **Explorer Radial Quick Picker:** **Left-click and hold (~450 ms, without dragging)** on a single convertible file in **Windows File Explorer** to open a circular format picker right at your cursor and convert the file directly into your Downloads folder. Only triggers in File Explorer — never interrupts games or other apps.
 
-### 5. Şifre Kasası ve Pano Geçmişi
-- **Şifreli Yerel Şifre Kasası:** **Argon2id** + **AES-256-GCM** ile şifrelenen `vault.dat` dosyasında parolalarınızı güvenle saklar. İsteğe bağlı ana parola veya **Windows Credential Manager** anahtar koruması sunar; çözülmüş veriler yalnızca kasa açıkken bellekte tutulur.
-- **Pano Geçmişi:** Kopyaladığınız metin ve dosya listelerini belirlediğiniz saklama süresi boyunca yerel olarak kaydeder ve hızlıca tekrar erişmenizi sağlar.
+### 5. Encrypted Password Vault & Clipboard History
+- **Encrypted Local Vault:** Stores credentials in `vault.dat` encrypted with **Argon2id + AES-256-GCM**. Supports either a user-chosen master password or a random key stored in **Windows Credential Manager**; decrypted entries remain in memory only while the vault is unlocked.
+- **Clipboard History:** Captures text, file path lists, and images. Text and file lists are retained for your chosen retention period; images are kept in memory for the current session only.
 
-### 6. Alt+Q Hızlı Kontrol Paneli, Sistem Merkezi, Mikser ve HUD
-- **Komut Paleti (`Alt+Q`):** Bulanık (fuzzy) Türkçe/İngilizce arama, `> = ? # @` kipleri, anlık hesap makinesi / birim / tarih dönüştürücü, uygulama-dosya-pencere-pano araması ve gerçek Windows simgeleri.
-- **Sistem Merkezi & Oyun Modu:** "Bilgisayarı yavaşlatan ne?" teşhisi, uygulama bazlı CPU/RAM izleme, nazikçe kapat / öncelik düşür / sonlandır (sistem süreçleri korunur). **Oyun Modu**, arka plandaki ağır süreçlerin önceliğini düşürür, öndeki uygulamaya ve ses çıkaran süreçlere dokunmaz, eski öncelikleri diske yazar.
-- **Uygulama Bazlı Ses Mikseri (WASAPI):** Her uygulama için ayrı ses seviyesi, sessize alma ve canlı ses göstergesi.
-- **Tam Ekran Oyun Uyumlu HUD:** CPU, RAM, Disk, GPU ve (opsiyonel Intel PresentMon ile) FPS bilgisini gösteren, şeffaflığı ve konumu ayarlanabilir en üstte kalan gösterge.
-- **Windows Gezgini Sağ Tık Entegrasyonu:** Ayarlardan açıldığında klasörlere *"Diskavo ile Analiz Et"*, dosyalara *"Diskavo ile Karantinaya Al"* ve *"Diskavo ile Dönüştür"* menülerini ekler.
-- **Tema & Dil:** Türkçe ve İngilizce tam dil desteği; Açık, Koyu ve Sistem temaları.
+### 6. Alt+Q Quick Overlay Panel, System Center, Audio Mixer & HUD
+- **Quick Overlay Panel (`Alt+Q`):** Configurable hotkey (`Alt+Q`, `Alt+W`, `Alt+Z`, `Ctrl+Shift+Space`), side (left/right), and width. Uses a low-level keyboard hook so it works over fullscreen games, opening without stealing focus when a fullscreen app is active and restoring focus on close.
+- **Command Palette:** Fuzzy English/Turkish search, `> = ? # @` command modes, instant calculator / unit / date converter, and app/file/window/clipboard search with native Windows icons.
+- **System Center & Game Mode:** Diagnoses what is slowing down your PC, shows per-app CPU/RAM usage, lets you gracefully close, lower priority, or terminate non-system processes. **Game Mode** lowers priority of heavy background apps without closing anything or touching the foreground app or audio-playing apps, persisting original priorities to disk for crash-safe recovery.
+- **Per-App Audio Mixer (WASAPI) & Media Controls:** Individual volume sliders, mute toggles, live audio levels, and media playback controls.
+- **Game-Friendly HUD:** Always-on-top translucent overlay displaying CPU, RAM, Disk, GPU, and optional FPS (via Intel PresentMon), with configurable corner position and opacity.
+- **Internet Speed Test:** Real-time gauge powered by `speed.cloudflare.com` (10 ping samples, parallel download/upload workers, gaming / 4K / video-call suitability ratings, and local history). *This is the only feature that connects to the internet, and only when you start a test.*
+- **Windows Explorer Integration, Themes & Languages:** Optional per-user (`HKCU`) right-click menu entries (*Analyze with Diskavo*, *Quarantine with Diskavo*, *Convert with Diskavo*, *Quick Convert*), **English (default)** and **Turkish** UI, plus Light, Dark, and System themes.
 
 ---
 
-## Teknoloji Yığını
+## Tech Stack
 
-| Katman | Teknoloji | Açıklama |
+| Layer | Technology | Notes |
 |---|---|---|
-| **Masaüstü Çerçevesi** | Tauri 2 + WebView2 | Düşük RAM kullanımı, küçük kurulum boyutu, yerel Windows API entegrasyonu |
-| **Çekirdek Motor** | Rust | Bellek güvenliği, çoklu iş parçacıklı tarama, streaming SHA-256, Argon2id + AES-256-GCM |
-| **Arayüz** | React 18 + TypeScript + Vite | Modern, tip güvenli ve hızlı reaktif arayüz |
-| **Stil & Tipografi** | Tailwind CSS + Lucide Icons + IBM Plex Sans / JetBrains Mono | Semantik token tabanlı açık/koyu tema |
-| **Veritabanı** | SQLite 3 (`rusqlite` bundled) | %100 yerel tarama, karantina ve denetim geçmişi |
+| **Desktop Runtime** | Tauri 2 + WebView2 | Small installer (~5 MB), low RAM footprint, native Windows API integration |
+| **Core Engine** | Rust | Memory safety, multi-threaded scanning, streaming SHA-256, Argon2id + AES-256-GCM |
+| **Frontend** | React 18 + TypeScript + Vite | Fast, type-safe reactive UI |
+| **Styling** | Tailwind CSS + Lucide Icons + IBM Plex Sans / JetBrains Mono | Semantic design tokens for Light & Dark themes |
+| **Database** | SQLite 3 (`rusqlite` bundled) | 100% local scan, quarantine, and audit history |
 
 ---
 
-## Gizlilik ve Güvenlik Güvencesi
+## Privacy & Security
 
-1. **Çevrimdışı Mimari:** Dosya adlarınız, yollarınız veya içerikleriniz asla dış sunuculara gönderilmez. Tek ağ kullanımı, siz başlattığınızda çalışan Hız Testi modülüdür.
-2. **Sıfır Telemetri:** Analitik, izleme, reklam veya zorunlu hesap/giriş sistemi içermez.
-3. **Sahte Optimizasyon Yok:** Registry cleaner, RAM booster veya rastgele sistem servisi kapatma gibi zararlı özellikler bulunmaz.
-4. **Detaylı Güvenlik Modeli:** Koruma katmanları ve güvenlik politikası için [SECURITY.md](./SECURITY.md) dosyasını inceleyebilirsiniz.
+1. **Offline by Default:** File names, paths, and contents are never sent to any external server. The sole optional network feature is the Speed Test page when explicitly triggered by the user.
+2. **Zero Telemetry & No Accounts:** No analytics, crash trackers, ads, subscriptions, or sign-in requirements.
+3. **Transparent Security Model:** See [SECURITY.md](./SECURITY.md) for full details on protected paths, quarantine verification, and safety guarantees.
 
 ---
 
-## Lisans
+## License
 
-Bu proje [MIT Lisansı](./LICENSE) ile lisanslanmıştır.
+Licensed under the [MIT License](./LICENSE).

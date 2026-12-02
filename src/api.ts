@@ -38,7 +38,7 @@ export async function setBackendLanguage(lang: 'tr' | 'en'): Promise<void> {
 
 /** Language for demo/browser-mode strings (same localStorage key as i18n). */
 const demoLang = (): 'tr' | 'en' =>
-  typeof localStorage !== 'undefined' && localStorage.getItem('deepclean_lang') === 'en' ? 'en' : 'tr';
+  typeof localStorage !== 'undefined' && localStorage.getItem('deepclean_lang') === 'tr' ? 'tr' : 'en';
 const de = (tr: string, en: string): string => (demoLang() === 'en' ? en : tr);
 
 /** HUD (on-screen stats overlay) */

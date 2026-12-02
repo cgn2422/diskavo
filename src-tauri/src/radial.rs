@@ -1,10 +1,10 @@
-//! Hızlı Dönüştürücü radial picker — Explorer'da dosyaya sağ tık basılı tutup
-//! ~2 saniye beklettiğinde imleçte yuvarlak picker açılır; biçim seçilince dosya
-//! "İndirilenler" klasörüne çevrilir.
+//! Quick Converter radial picker — left-click and hold (~450 ms, without dragging)
+//! on a convertible file in Windows File Explorer (`CabinetWClass`) to open a
+//! circular format picker at the cursor; picking a format converts the file into
+//! the Downloads folder.
 //!
-//! Yalnızca: ön planda File Explorer (CabinetWClass) + tam olarak TEK seçili
-//! dönüştürülebilir dosya varken tetiklenir — oyunda/uygulamada/boş Explorer'da
-//! açılmaz. Diğer her durumda Windows'un normal sağ tık menüsüne dokunulmaz.
+//! Only triggers when File Explorer is in the foreground and a single convertible
+//! file is under the cursor / selected — never opens in games or other apps.
 //!
 //! Office/kabuk COM'u tek tetikte bir kez PowerShell üzerinden kullanılır;
 //! sürekli kanca ateşlemesinde COM çağrısı yapılmaz.
