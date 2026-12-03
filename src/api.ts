@@ -36,6 +36,16 @@ export async function setBackendLanguage(lang: 'tr' | 'en'): Promise<void> {
   }
 }
 
+export async function getBackendLanguage(): Promise<'tr' | 'en' | null> {
+  if (!isTauri()) return null;
+  try {
+    const code = await invoke<string | null>('get_language');
+    return code === 'tr' || code === 'en' ? code : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Language for demo/browser-mode strings (same localStorage key as i18n). */
 const demoLang = (): 'tr' | 'en' =>
   typeof localStorage !== 'undefined' && localStorage.getItem('deepclean_lang') === 'tr' ? 'tr' : 'en';

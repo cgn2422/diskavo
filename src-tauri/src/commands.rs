@@ -144,12 +144,18 @@ pub async fn install_presentmon() -> Result<(), String> {
     }
 }
 
-/// Frontend sends the current UI language once at startup and on every change.
-/// The rest of the backend uses `&tr, en)` so all strings the
-/// backend shows in the UI follow the same language.
+/// Saves the user's chosen UI language to disk and broadcasts it to all open windows
+/// (main, overlay, radial, HUD) so every window and future restart uses the same language.
 #[tauri::command]
-pub fn set_language(lang: String) {
-    crate::i18n::set_language(&lang);
+pub fn set_language(app: AppHandle, lang: String) {
+    crate::i18n::save_language(&lang);
+    let _ = app.emit("language-changed", crate::i18n::current_code());
+}
+
+/// Returns the persisted language code ("en" or "tr"), or null on a fresh install.
+#[tauri::command]
+pub fn get_language() -> Option<String> {
+    crate::i18n::saved_code()
 }
 
 #[tauri::command]

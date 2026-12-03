@@ -54,7 +54,7 @@
         "headerImage": "nsis/header.bmp",
         "sidebarImage": "nsis/sidebar.bmp",
         "installMode": "currentUser",
-        "languages": ["Turkish", "English"],
+        "languages": ["English"],
         "compression": "lzma",
         "startMenuFolder": "Diskavo",
         "installerHooks": "nsis/hooks.nsh"

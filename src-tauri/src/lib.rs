@@ -293,6 +293,8 @@ pub fn run() {
         .manage(state)
         .setup(|app| {
             eprintln!("[Diskavo] Setup callback running...");
+            // Load persisted language preference before building tray/windows (defaults to English on fresh install)
+            crate::i18n::init();
             // Önceki oturumdan kalan Oyun Modu önceliklerini geri yükle (çökme kurtarma)
             std::thread::spawn(crate::sysmon::restore_on_startup);
             // --background ile açıldıysa (açılışta çalıştır) pencereyi gizle; tepsiye tıklayınca görünür.
@@ -443,6 +445,7 @@ pub fn run() {
             shell_integration::get_autostart,
             shell_integration::set_autostart,
             commands::set_language,
+            commands::get_language,
             commands::presentmon_available,
             commands::install_presentmon,
             crate::hud::hud_get_config,

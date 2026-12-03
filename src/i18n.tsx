@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { setBackendLanguage } from './api';
+import { listen } from '@tauri-apps/api/event';
+import { getBackendLanguage, setBackendLanguage } from './api';
 
 export type Lang = 'tr' | 'en';
 
@@ -1406,12 +1407,60 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const saved = localStorage.getItem(KEY);
     return saved === 'tr' || saved === 'en' ? saved : 'en';
   });
-  // Backend strings and <html lang> follow the same language; sync once at startup and on every change.
+
   useEffect(() => {
     document.documentElement.lang = lang;
-    void setBackendLanguage(lang);
   }, [lang]);
-  const setLang = (l: Lang) => { setLangState(l); localStorage.setItem(KEY, l); };
+
+  // On mount, sync with persisted backend language (never overwrites user's saved choice)
+  // and listen for live language changes from other windows.
+  useEffect(() => {
+    let active = true;
+    void getBackendLanguage().then((backendLang) => {
+      if (!active) return;
+      if (backendLang) {
+        setLangState(backendLang);
+        localStorage.setItem(KEY, backendLang);
+      } else {
+        const local = localStorage.getItem(KEY);
+        if (local === 'tr' || local === 'en') {
+          void setBackendLanguage(local);
+        }
+      }
+    });
+
+    let unlisten: (() => void) | undefined;
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void listen<string>('language-changed', (ev) => {
+        const next = ev.payload;
+        if (next === 'tr' || next === 'en') {
+          setLangState(next);
+          localStorage.setItem(KEY, next);
+        }
+      }).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      }).catch(() => {});
+    }
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === KEY && (e.newValue === 'tr' || e.newValue === 'en')) {
+        setLangState(e.newValue);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const setLang = (l: Lang) => {
+    setLangState(l);
+    localStorage.setItem(KEY, l);
+    void setBackendLanguage(l);
+  };
   const t = (k: string) => dict[lang][k] ?? dict.en[k] ?? dict.tr[k] ?? k;
   const value = useMemo(() => ({ lang, setLang, t }), [lang]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
