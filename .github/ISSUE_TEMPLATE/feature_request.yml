@@ -1,0 +1,24 @@
+name: Feature Request
+description: Suggest a new feature or improvement for Diskavo
+title: "[Enhancement]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the workflow or pain point this feature would improve.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How should it work while respecting Diskavo's offline-first, safety-focused design?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Additional context (optional)
+      description: Mockups, examples, or references to similar tools.
