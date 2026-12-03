@@ -1,6 +1,11 @@
 # Diskavo
 
-**Diskavo** is a **100% local**, **offline-first**, and **safety-focused** Windows 10/11 desktop utility built with **Rust + Tauri 2 + React**. It combines disk analysis, transparent cleanup, smart file organization, offline file conversion, an encrypted password vault, and a game-friendly quick control panel in a single lightweight app.
+[![CI](https://github.com/Cagan2112/diskavo/actions/workflows/ci.yml/badge.svg)](https://github.com/Cagan2112/diskavo/actions/workflows/ci.yml)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+![Offline](https://img.shields.io/badge/privacy-100%25%20offline%20%E2%80%A2%20zero%20telemetry-brightgreen)
+
+**Diskavo** is a **100% local**, **offline-first**, and **safety-focused** Windows 10/11 desktop utility built with **Rust + Tauri 2 + React**. It combines disk analysis, transparent cleanup, smart file organization, offline file conversion, an encrypted password vault, and a game-friendly quick control panel in a single lightweight (~5 MB) app.
 
 > **Core design principle:** *"Analyze first, show the exact affected files, explain the risk, ask for approval, then act."*
 > Diskavo never silently deletes files in one click and contains zero fake optimizations (no registry cleaners, RAM boosters, or random service killers).
@@ -11,10 +16,25 @@
 
 ---
 
+## Why Diskavo?
+
+| Feature | **Diskavo** | CCleaner | BleachBit | WizTree |
+|---|---|---|---|---|
+| **Installer Size** | **~5.2 MB** (Rust + Tauri) | ~60+ MB | ~15 MB | ~5 MB |
+| **100% Offline & Zero Telemetry** | Yes *(opt-in Speed Test only)* | No | Yes | Yes |
+| **Open Source (MIT)** | **Yes** | No | Yes (GPL) | No |
+| **SHA-256 Quarantine & One-Click Undo** | **Yes** | No | No | No |
+| **No Fake Registry / RAM Boosters** | **Yes** | No | Yes | Yes |
+| **Offline File Converter + Radial Picker** | **Yes** | No | No | No |
+| **Alt+Q Panel, WASAPI Mixer & Game HUD** | **Yes** | No | No | No |
+| **Encrypted Local Vault & Clipboard History** | **Yes** | No | No | No |
+
+---
+
 ## Download & Installation
 
 ### Prebuilt Windows Installer (Recommended)
-Download `Diskavo_1.0.0_x64-setup.exe` from the **[Latest Release](https://github.com/Cagan2112/diskavo/releases/latest)** page and run it.
+Download `Diskavo_1.0.0_x64-setup.exe` (with `SHA256SUMS.txt` checksum verification) from the **[Latest Release](https://github.com/Cagan2112/diskavo/releases/latest)** page and run it.
 
 > [!NOTE]
 > **Windows SmartScreen:** Because Diskavo is an independent open-source project without a paid code-signing certificate yet, Windows SmartScreen may show *"Windows protected your PC"* on first run. Click **More info → Run anyway** to install, or verify and build directly from source below.
@@ -82,7 +102,7 @@ npx tauri build
 - **Explorer & Desktop Radial Quick Picker:** **Left-click and hold (~450 ms, without dragging)** on a single convertible file in **Windows File Explorer** or on the **Windows Desktop** to open a circular format picker right at your cursor and convert the file directly into your Downloads folder. Only triggers in File Explorer and on the Desktop — never interrupts games or other apps.
 
 <p align="center">
-  <img src="./assets/screenshots/radial-picker.png" alt="Diskavo Radial Quick Converter Picker" width="300" />
+  <img src="./assets/screenshots/radial-demo.gif" alt="Diskavo Radial Quick Converter Demo" width="320" />
 </p>
 
 ### 5. Encrypted Password Vault & Clipboard History
@@ -99,7 +119,7 @@ npx tauri build
 - **Windows Explorer Integration, Themes & Languages:** Optional per-user (`HKCU`) right-click menu entries (*Analyze with Diskavo*, *Quarantine with Diskavo*, *Convert with Diskavo*, *Quick Convert*), **English (default)** and **Turkish** UI, plus Light, Dark, and System themes.
 
 <p align="center">
-  <img src="./assets/screenshots/overlay-panel.png" alt="Diskavo Alt+Q Quick Overlay Panel" width="340" />
+  <img src="./assets/screenshots/overlay-demo.gif" alt="Diskavo Alt+Q Quick Overlay Panel Demo" width="350" />
 </p>
 
 ---
