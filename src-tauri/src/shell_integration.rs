@@ -128,7 +128,8 @@ fn write_verb(root: &str, label: &str, arg_template: &str, exe: &str) -> Result<
 
 #[cfg(windows)]
 fn write_menu(root: &str, target_arg: &str, exe: &str) -> Result<(), String> {
-    write_verb(root, "Diskavo ile analiz et", &format!("--scan \"{}\"", target_arg), exe)
+    let label = crate::i18n::l("Diskavo ile analiz et", "Analyze with Diskavo");
+    write_verb(root, label, &format!("--scan \"{}\"", target_arg), exe)
 }
 
 /// `Software\DEEP CLEAN` işaret kaydı: sağ tık entegrasyonunun otomatik açılıp
@@ -198,15 +199,17 @@ pub fn set_explorer_integration(enabled: bool) -> Result<bool, String> {
             write_menu(MENU_KEY_BG, "%V", &exe)?;
             write_verb(
                 QUARANTINE_KEY,
-                "Diskavo ile karantinaya al",
+                crate::i18n::l("Diskavo ile karantinaya al", "Quarantine with Diskavo"),
                 "--quarantine \"%1\"",
                 &exe,
             )?;
+            let convert_label = crate::i18n::l("Diskavo ile dönüştür", "Convert with Diskavo");
             for key in convert_menu_keys() {
-                write_verb(&key, "Diskavo ile dönüştür", "--convert \"%1\"", &exe)?;
+                write_verb(&key, convert_label, "--convert \"%1\"", &exe)?;
             }
+            let quick_label = crate::i18n::l("Diskavo · Hızlı Dönüştür", "Diskavo · Quick Convert");
             for key in quick_convert_menu_keys() {
-                write_verb(&key, "Diskavo · Hızlı Dönüştür", "--radial \"%1\"", &exe)?;
+                write_verb(&key, quick_label, "--radial \"%1\"", &exe)?;
             }
             write_auto_mark(1);
             Ok(true)
@@ -233,6 +236,18 @@ pub fn set_explorer_integration(enabled: bool) -> Result<bool, String> {
     {
         let _ = enabled;
         Err("Yalnızca Windows'ta desteklenir.".to_string())
+    }
+}
+
+/// If Explorer integration is currently enabled, re-writes all context menu labels
+/// using the currently active language (called immediately when the user switches
+/// language in Settings).
+pub fn refresh_if_enabled() {
+    #[cfg(windows)]
+    {
+        if explorer_integration_status() {
+            let _ = set_explorer_integration(true);
+        }
     }
 }
 

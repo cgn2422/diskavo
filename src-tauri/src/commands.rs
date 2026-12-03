@@ -149,6 +149,7 @@ pub async fn install_presentmon() -> Result<(), String> {
 #[tauri::command]
 pub fn set_language(app: AppHandle, lang: String) {
     crate::i18n::save_language(&lang);
+    crate::shell_integration::refresh_if_enabled();
     let _ = app.emit("language-changed", crate::i18n::current_code());
 }
 
