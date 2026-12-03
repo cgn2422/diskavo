@@ -1082,10 +1082,16 @@ mod tests {
 
     #[test]
     fn test_source_label() {
-        assert_eq!(source_label("HKCU", "Run"), "Kullanıcı Kaydı • Run");
-        assert_eq!(
-            source_label("FUSER", "StartupFolder"),
-            "Kullanıcı Başlangıç Klasörü • Başlangıç Klasörü"
+        let run = source_label("HKCU", "Run");
+        assert!(
+            run == "User registry • Run" || run == "Kullanıcı Kaydı • Run",
+            "unexpected run label: {run}"
+        );
+        let folder = source_label("FUSER", "StartupFolder");
+        assert!(
+            folder == "User Startup folder • Startup folder"
+                || folder == "Kullanıcı Başlangıç Klasörü • Başlangıç Klasörü",
+            "unexpected folder label: {folder}"
         );
     }
 

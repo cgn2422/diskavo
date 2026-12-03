@@ -91,7 +91,12 @@ fn test_scanner_empty_folder_and_non_existent_path() {
     let missing_result = scanner.scan_path(&non_existent, |_| {});
     assert_eq!(missing_result.total_files, 0);
     assert_eq!(missing_result.errors.len(), 1);
-    assert!(missing_result.errors[0].contains("mevcut değil"));
+    assert!(
+        missing_result.errors[0].contains("does not exist")
+            || missing_result.errors[0].contains("mevcut değil"),
+        "unexpected error: {}",
+        missing_result.errors[0]
+    );
 }
 
 #[test]
@@ -258,7 +263,12 @@ fn test_quarantine_restore_and_conflict_handling() {
     fs::write(&orig_file, b"Yeni baska bir dosya olusturuldu").unwrap();
     let conflict_res = manager.restore_file(rec.id);
     assert!(conflict_res.is_err());
-    assert!(conflict_res.unwrap_err().contains("HEDEF ÇAKIŞMASI"));
+    let conflict_err = conflict_res.unwrap_err();
+    assert!(
+        conflict_err.contains("TARGET CONFLICT") || conflict_err.contains("HEDEF ÇAKIŞMASI"),
+        "unexpected conflict error: {}",
+        conflict_err
+    );
 
     // 3. Remove conflict file and restore cleanly
     fs::remove_file(&orig_file).unwrap();
@@ -285,7 +295,14 @@ fn test_file_modified_since_scan_protection() {
     fs::write(&file_path, b"Degistirilen cok daha uzun veri").unwrap();
     let res = FilesystemSafety::verify_file_for_action(&file_path, Some(initial_size), None);
     assert!(res.is_err());
-    assert!(res.unwrap_err().contains("boyutu taramadan sonra değişmiş"));
+    let size_err = res.unwrap_err();
+    assert!(
+        size_err.contains("size changed")
+            || size_err.contains("changed since")
+            || size_err.contains("boyutu taramadan sonra değişmiş"),
+        "unexpected size mismatch error: {}",
+        size_err
+    );
 }
 
 #[test]
@@ -317,7 +334,10 @@ fn test_reports_generation_csv_and_json() {
     ReportEngine::export_files_csv(&csv_file, "C:\\test", &files, &folders).unwrap();
     assert!(csv_file.exists());
     let csv_content = fs::read_to_string(&csv_file).unwrap();
-    assert!(csv_content.contains("DISKAVO RAPORU"));
+    assert!(
+        csv_content.contains("DISKAVO REPORT") || csv_content.contains("DISKAVO RAPORU"),
+        "unexpected CSV header"
+    );
     assert!(csv_content.contains("video.mp4"));
     assert!(csv_content.contains("Video"));
 
@@ -325,7 +345,10 @@ fn test_reports_generation_csv_and_json() {
     ReportEngine::export_json(&json_file, "Test Raporu", &files).unwrap();
     assert!(json_file.exists());
     let json_content = fs::read_to_string(&json_file).unwrap();
-    assert!(json_content.contains("DISKAVO RAPORU"));
+    assert!(
+        json_content.contains("DISKAVO REPORT") || json_content.contains("DISKAVO RAPORU"),
+        "unexpected JSON header"
+    );
     assert!(json_content.contains("video.mp4"));
 }
 

@@ -131,7 +131,7 @@ fn restore_detects_tampered_quarantine_file() {
     fs::write(&rec.quarantine_path, b"bozulmus").unwrap();
 
     let err = manager.restore_file(rec.id).unwrap_err();
-    assert!(err.contains("BÜTÜNLÜK"), "{}", err);
+    assert!(err.contains("INTEGRITY") || err.contains("BÜTÜNLÜK"), "{}", err);
     assert!(!f.exists(), "bozuk dosya geri yüklenmemeli");
 }
 
