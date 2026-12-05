@@ -857,7 +857,13 @@ impl HudManager {
             })?;
             if let Some(w) = app.get_webview_window("hud") {
                 #[cfg(windows)]
-                if let Ok(h) = w.hwnd() { crate::overlay::set_noactivate(h.0 as isize, true); }
+                if let Ok(h) = w.hwnd() {
+                    crate::overlay::set_noactivate(h.0 as isize, true);
+                    crate::overlay::show_noactivate(h.0 as isize);
+                } else {
+                    let _ = w.show();
+                }
+                #[cfg(not(windows))]
                 let _ = w.show();
                 let _ = w.set_ignore_cursor_events(true);
                 log_hud("apply: HUD window shown");

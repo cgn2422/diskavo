@@ -236,17 +236,21 @@ pub fn show_overlay(app: &AppHandle) -> Result<(), String> {
             let game = fullscreen_app_in_front();
             remember_foreground(game);
             let hwnd = w.hwnd().ok().map(|h| h.0 as isize);
-            if let Some(h) = hwnd { set_noactivate(h, game); }
-            let _ = w.show();
             if let Some(h) = hwnd {
                 if game {
-                    topmost_noactivate(h);
+                    // Use SW_SHOWNOACTIVATE directly — Tauri's w.show() calls SW_SHOW which steals focus and minimizes fullscreen games.
+                    set_noactivate(h, true);
+                    show_noactivate(h);
                     free_cursor_to(h);
                     log_overlay("shown without focus (fullscreen app in front)");
                 } else {
+                    set_noactivate(h, false);
+                    let _ = w.show();
                     let _ = w.set_focus();
                     force_to_front(h);
                 }
+            } else {
+                let _ = w.show();
             }
         }
         #[cfg(not(windows))]
@@ -281,6 +285,16 @@ fn force_to_front(hwnd: isize) {
         if attached { AttachThreadInput(cur, fg_tid, 0); }
         log_overlay(&format!("force_to_front fg_tid={} attached={} setfg={}", fg_tid, attached, ok != 0));
     }
+}
+
+/// Pencereyi başka pencereleri etkinleştirmeden görünür yapıp en üst katmana alır (oyunu alta almaz).
+#[cfg(windows)]
+pub(crate) fn show_noactivate(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+    unsafe {
+        ShowWindow(hwnd as HWND, SW_SHOWNOACTIVATE);
+    }
+    topmost_noactivate(hwnd);
 }
 
 /// Pencereyi başka pencereleri etkinleştirmeden en üst katmanda tutar (tam ekran oyunlar kendi pencerelerini de "en üstte" yapar).
@@ -424,7 +438,7 @@ fn ensure_window(app: &AppHandle) -> Result<(), String> {
         .skip_taskbar(true)
         .resizable(false)
         .shadow(false)
-        .focused(true)
+        .focused(false)
         .visible(false)
         .build()
         .map_err(|e| e.to_string())?;
