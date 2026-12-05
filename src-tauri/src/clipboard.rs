@@ -367,9 +367,14 @@ fn now_ms() -> i64 {
 
 fn push_item(item: ClipItem) {
     let mut h = history().lock().unwrap_or_else(|e| e.into_inner());
-    // dedupe consecutive duplicates
+    // dedupe consecutive duplicates (images have empty `text`, so compare image payload)
     if let Some(last) = h.back() {
-        if last.kind == item.kind && last.text == item.text { return; }
+        let same = if item.kind == "image" {
+            last.kind == "image" && last.image_bmp_b64 == item.image_bmp_b64
+        } else {
+            last.kind == item.kind && last.text == item.text
+        };
+        if same { return; }
     }
     h.push_back(item);
     while h.len() > MAX_ITEMS {
@@ -414,13 +419,24 @@ pub fn cb_copy(id: u64) -> Result<(), String> {
             "image" => {
                 if let Some(b64) = &item.image_bmp_b64 {
                     if let Ok(bmp) = B64.decode(b64) {
-                        // Write the DIB portion (skip 14-byte BMP header) with proper format
-                        let hglob = GlobalAlloc(GMEM_MOVEABLE, bmp.len());
-                        if hglob != 0 as _ {
-                            let ptr = GlobalLock(hglob);
-                            std::ptr::copy_nonoverlapping(bmp.as_ptr(), ptr as *mut u8, bmp.len());
-                            GlobalUnlock(hglob);
-                            SetClipboardData(CF_DIB, hglob as _);
+                        // Skip the 14-byte BMP file header ("BM"...) so the clipboard receives a valid DIB/DIBV5.
+                        let dib = if bmp.len() > 14 && &bmp[0..2] == b"BM" {
+                            &bmp[14..]
+                        } else {
+                            &bmp[..]
+                        };
+                        if dib.len() >= 40 {
+                            let header_size = read_u32_le(dib, 0).unwrap_or(40);
+                            let fmt = if header_size >= 124 { CF_DIBV5 } else { CF_DIB };
+                            let hglob = GlobalAlloc(GMEM_MOVEABLE, dib.len());
+                            if hglob != 0 as _ {
+                                let ptr = GlobalLock(hglob);
+                                if !ptr.is_null() {
+                                    std::ptr::copy_nonoverlapping(dib.as_ptr(), ptr as *mut u8, dib.len());
+                                    GlobalUnlock(hglob);
+                                    SetClipboardData(fmt, hglob as _);
+                                }
+                            }
                         }
                     }
                 }
@@ -428,6 +444,8 @@ pub fn cb_copy(id: u64) -> Result<(), String> {
             _ => {}
         }
         CloseClipboard();
+        // Record our own clipboard sequence number so the listener doesn't re-capture this copy.
+        LAST_SEQ.store(GetClipboardSequenceNumber(), std::sync::atomic::Ordering::Relaxed);
     }
     Ok(())
 }
