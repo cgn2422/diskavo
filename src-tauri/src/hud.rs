@@ -111,45 +111,194 @@ fn disk_percent() -> f32 {
     max
 }
 
-/// Görev Yöneticisi tarzı performans sayaçları: tek cmd'lik hidden PowerShell
-/// (GPU 3D motoru toplam yükü + fiziksel disk "aktif süre" yüzdesi).
-/// 3 saniyede bir örneklenir, sonuç önbelleklenir.
-static PERF_CACHE: OnceLock<Mutex<(Instant, Option<f32>, Option<f32>)>> = OnceLock::new();
-#[derive(serde::Deserialize)]
-struct PerfProbe {
-    gpu: Option<f32>,
-    disk: Option<f32>,
-}
-fn perf_probe() -> (Option<f32>, Option<f32>) {
-    let cache = PERF_CACHE.get_or_init(|| Mutex::new((Instant::now() - std::time::Duration::from_secs(60), None, None)));
-    {
-        let l = cache.lock().unwrap_or_else(|e| e.into_inner());
-        // PowerShell probe is relatively expensive; cache long enough to avoid steady CPU overhead.
-        if l.0.elapsed() < std::time::Duration::from_secs(10) {
-            return (l.1, l.2);
+/// Task Manager-style performance counters via native Windows `pdh.dll`:
+/// GPU 3D engine total utilization + PhysicalDisk `_Total` active time.
+/// Zero PowerShell spawning, <1 ms per sample, safe on all Windows locales
+/// (`PdhAddEnglishCounterW`).
+#[cfg(windows)]
+mod pdh_probe {
+    use std::sync::{Mutex, OnceLock};
+
+    const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+    const PDH_MORE_DATA: u32 = 0x8000_07D2;
+    const PDH_CSTATUS_VALID_DATA: u32 = 0;
+    const PDH_CSTATUS_NEW_DATA: u32 = 1;
+
+    #[repr(C)]
+    struct PdhFmtCounterValue {
+        c_status: u32,
+        double_value: f64,
+    }
+
+    #[repr(C)]
+    struct PdhFmtCounterValueItemW {
+        sz_name: *const u16,
+        fmt_value: PdhFmtCounterValue,
+    }
+
+    #[link(name = "pdh")]
+    extern "system" {
+        fn PdhOpenQueryW(data_source: *const u16, user_data: usize, query: *mut isize) -> u32;
+        fn PdhAddEnglishCounterW(
+            query: isize,
+            full_counter_path: *const u16,
+            user_data: usize,
+            counter: *mut isize,
+        ) -> u32;
+        fn PdhCollectQueryData(query: isize) -> u32;
+        fn PdhGetFormattedCounterValue(
+            counter: isize,
+            format: u32,
+            counter_type: *mut u32,
+            value: *mut PdhFmtCounterValue,
+        ) -> u32;
+        fn PdhGetFormattedCounterArrayW(
+            counter: isize,
+            format: u32,
+            buffer_size: *mut u32,
+            item_count: *mut u32,
+            item_buffer: *mut u8,
+        ) -> u32;
+    }
+
+    struct Query {
+        handle: isize,
+        gpu_counter: isize,
+        disk_counter: isize,
+        buf: Vec<u8>,
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    impl Query {
+        fn init() -> Option<Self> {
+            unsafe {
+                let mut handle: isize = 0;
+                if PdhOpenQueryW(std::ptr::null(), 0, &mut handle) != 0 || handle == 0 {
+                    return None;
+                }
+                let mut gpu_counter: isize = 0;
+                let gpu_path = wide(r"\GPU Engine(*engtype_3D)\Utilization Percentage");
+                if PdhAddEnglishCounterW(handle, gpu_path.as_ptr(), 0, &mut gpu_counter) != 0 {
+                    gpu_counter = 0;
+                }
+                let mut disk_counter: isize = 0;
+                let disk_path = wide(r"\PhysicalDisk(_Total)\% Disk Time");
+                if PdhAddEnglishCounterW(handle, disk_path.as_ptr(), 0, &mut disk_counter) != 0 {
+                    disk_counter = 0;
+                }
+                // Prime baseline sample (rate counters require 2 samples to produce a delta)
+                let _ = PdhCollectQueryData(handle);
+                Some(Self {
+                    handle,
+                    gpu_counter,
+                    disk_counter,
+                    buf: Vec::new(),
+                })
+            }
+        }
+
+        fn sample(&mut self, want_gpu: bool, want_disk: bool) -> (Option<f32>, Option<f32>) {
+            unsafe {
+                if PdhCollectQueryData(self.handle) != 0 {
+                    return (None, None);
+                }
+                let gpu = if want_gpu && self.gpu_counter != 0 {
+                    let mut buf_size: u32 = 0;
+                    let mut count: u32 = 0;
+                    let r = PdhGetFormattedCounterArrayW(
+                        self.gpu_counter,
+                        PDH_FMT_DOUBLE,
+                        &mut buf_size,
+                        &mut count,
+                        std::ptr::null_mut(),
+                    );
+                    if (r == PDH_MORE_DATA || r == 0) && buf_size > 0 && count > 0 {
+                        if self.buf.len() < buf_size as usize {
+                            self.buf.resize(buf_size as usize, 0);
+                        }
+                        let r2 = PdhGetFormattedCounterArrayW(
+                            self.gpu_counter,
+                            PDH_FMT_DOUBLE,
+                            &mut buf_size,
+                            &mut count,
+                            self.buf.as_mut_ptr(),
+                        );
+                        if r2 == 0 {
+                            let items = std::slice::from_raw_parts(
+                                self.buf.as_ptr() as *const PdhFmtCounterValueItemW,
+                                count as usize,
+                            );
+                            let mut sum = 0.0f64;
+                            let mut any = false;
+                            for it in items {
+                                if it.fmt_value.c_status == PDH_CSTATUS_VALID_DATA
+                                    || it.fmt_value.c_status == PDH_CSTATUS_NEW_DATA
+                                {
+                                    if it.fmt_value.double_value.is_finite() && it.fmt_value.double_value >= 0.0 {
+                                        sum += it.fmt_value.double_value;
+                                        any = true;
+                                    }
+                                }
+                            }
+                            if any { Some(sum.clamp(0.0, 100.0) as f32) } else { None }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let disk = if want_disk && self.disk_counter != 0 {
+                    let mut ctype: u32 = 0;
+                    let mut val = PdhFmtCounterValue { c_status: 0, double_value: 0.0 };
+                    let r = PdhGetFormattedCounterValue(self.disk_counter, PDH_FMT_DOUBLE, &mut ctype, &mut val);
+                    if r == 0
+                        && (val.c_status == PDH_CSTATUS_VALID_DATA || val.c_status == PDH_CSTATUS_NEW_DATA)
+                        && val.double_value.is_finite()
+                        && val.double_value >= 0.0
+                    {
+                        Some(val.double_value.clamp(0.0, 100.0) as f32)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                (gpu, disk)
+            }
         }
     }
 
-    let mut cmd = std::process::Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command",
-        "$gpu = (Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine | Where-Object { $_.Name -match '3D|Graphics' } | Measure-Object -Property UtilizationPercentage -Sum); $disk = (Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk | Where-Object { $_.Name -eq '_Total' } | Select-Object -First 1); $gpuSum = if ($null -ne $gpu) { [math]::Min(100, [math]::Round($gpu.Sum, 1)) } else { $null }; $diskTime = if ($null -ne $disk) { [math]::Min(100, [math]::Round($disk.PercentDiskTime, 1)) } else { $null }; [pscustomobject]@{ gpu = $gpuSum; disk = $diskTime } | ConvertTo-Json -Compress"]);
+    static QUERY: OnceLock<Mutex<Option<Query>>> = OnceLock::new();
+
+    pub fn sample(want_gpu: bool, want_disk: bool) -> (Option<f32>, Option<f32>) {
+        let m = QUERY.get_or_init(|| Mutex::new(Query::init()));
+        let mut guard = m.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(q) = guard.as_mut() {
+            q.sample(want_gpu, want_disk)
+        } else {
+            (None, None)
+        }
+    }
+}
+
+fn perf_probe(want_gpu: bool, want_disk: bool) -> (Option<f32>, Option<f32>) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        pdh_probe::sample(want_gpu, want_disk)
     }
-    let (gpu, disk) = match cmd.output().ok().and_then(|out| {
-        let text = String::from_utf8_lossy(&out.stdout);
-        serde_json::from_str::<PerfProbe>(text.trim()).ok()
-    }) {
-        Some(p) => (p.gpu.filter(|v| *v >= 0.0), p.disk.filter(|v| *v >= 0.0)),
-        None => (None, None),
-    };
-    let mut l = cache.lock().unwrap_or_else(|e| e.into_inner());
-    l.0 = Instant::now();
-    l.1 = gpu;
-    l.2 = disk;
-    (gpu, disk)
+    #[cfg(not(windows))]
+    {
+        let _ = (want_gpu, want_disk);
+        (None, None)
+    }
 }
 
 /// FPS via PresentMon 2.x (console application) if installed; otherwise unavailable.
@@ -457,7 +606,7 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
             let now = Instant::now();
             let mut q = frames.lock().unwrap_or_else(|e| e.into_inner());
             q.push_back((now, parts[ia].to_string(), ms));
-            while q.front().map_or(false, |f| now.duration_since(f.0) > std::time::Duration::from_secs(3)) {
+            while q.front().map_or(false, |f| now.duration_since(f.0) > std::time::Duration::from_millis(1200)) {
                 q.pop_front();
             }
         }
@@ -495,7 +644,7 @@ pub fn spawn_fps_sampler() {
                 let v = {
                     let mut q = frames.lock().unwrap_or_else(|e| e.into_inner());
                     let now = Instant::now();
-                    while q.front().map_or(false, |f| now.duration_since(f.0) > std::time::Duration::from_secs(3)) {
+                    while q.front().map_or(false, |f| now.duration_since(f.0) > std::time::Duration::from_millis(1200)) {
                         q.pop_front();
                     }
                     fps_from_frames(q.iter())
@@ -509,7 +658,7 @@ pub fn spawn_fps_sampler() {
                 frames.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 set_fps_latest(None);
             }
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::thread::sleep(std::time::Duration::from_millis(500));
         }
     });
 }
@@ -534,41 +683,49 @@ fn log_hud(msg: &str) {
 
 impl HudManager {
     pub fn emit_loop(app: AppHandle) {
-        std::thread::spawn(move || loop {
-            let cfg = config().lock().unwrap_or_else(|e| e.into_inner()).clone();
-            // HUD kapalıyken hiçbir alt süreç başlatma (PowerShell/PresentMon pencere flaşı olmasın).
-            if cfg.enabled {
-                let cpu = cpu_percent();
-                let ram = ram_percent();
-                // GPU/FPS yalnızca ilgili metrik açıksa örnekle; GPU+Disk tek hidden PowerShell çağrısıyla ölçülür.
-                let (gpu, disk_active) = if cfg.gpu || cfg.disk { perf_probe() } else { (None, None) };
-                let gpu = if cfg.gpu { gpu } else { None };
-                let fps = if cfg.fps { fps_latest() } else { None };
-                // Disk: Görev Yöneticisi'ndeki "aktif süre" (probe başarısızsa doluluk yüzdesine düş).
-                let disk = if cfg.disk {
-                    disk_active.unwrap_or_else(disk_percent)
-                } else {
-                    0.0
-                };
-                let stats = HudStats {
-                    cpu,
-                    ram,
-                    disk,
-                    gpu,
-                    fps,
-                    fps_available: presentmon_path().is_some(),
-                    fps_needs_permission: fps_needs_permission(),
-                };
-                let _ = app.emit("hud-stats", stats);
-            }
-            // Tam ekran oyunlar kendi pencerelerini "en üstte" yapar; HUD'ı her saniye en üstte yeniden iddia et (odak almadan)
-            #[cfg(windows)]
-            if cfg.enabled && !crate::overlay::overlay_visible() {
-                if let Some(h) = app.get_webview_window("hud").and_then(|w| w.hwnd().ok()) {
-                    crate::overlay::topmost_noactivate(h.0 as isize);
+        std::thread::spawn(move || {
+            let mut tick: u64 = 0;
+            loop {
+                tick = tick.wrapping_add(1);
+                let cfg = config().lock().unwrap_or_else(|e| e.into_inner()).clone();
+                // HUD kapalıyken hiçbir alt süreç/örnekleme çalıştırma.
+                if cfg.enabled {
+                    let cpu = cpu_percent();
+                    let ram = ram_percent();
+                    // Native PDH API (<1 ms, PowerShell yok): GPU + Disk aktif süre 500 ms'de bir canlı güncellenir.
+                    let (gpu, disk_active) = if cfg.gpu || cfg.disk {
+                        perf_probe(cfg.gpu, cfg.disk)
+                    } else {
+                        (None, None)
+                    };
+                    let gpu = if cfg.gpu { gpu } else { None };
+                    let fps = if cfg.fps { fps_latest() } else { None };
+                    // Disk: Görev Yöneticisi'ndeki "aktif süre" (probe başarısızsa doluluk yüzdesine düş).
+                    let disk = if cfg.disk {
+                        disk_active.unwrap_or_else(disk_percent)
+                    } else {
+                        0.0
+                    };
+                    let stats = HudStats {
+                        cpu,
+                        ram,
+                        disk,
+                        gpu,
+                        fps,
+                        fps_available: presentmon_path().is_some(),
+                        fps_needs_permission: fps_needs_permission(),
+                    };
+                    let _ = app.emit("hud-stats", stats);
                 }
+                // Tam ekran oyunlar kendi pencerelerini "en üstte" yapar; HUD'ı saniyede bir en üstte yeniden iddia et (odak almadan)
+                #[cfg(windows)]
+                if tick % 2 == 0 && cfg.enabled && !crate::overlay::overlay_visible() {
+                    if let Some(h) = app.get_webview_window("hud").and_then(|w| w.hwnd().ok()) {
+                        crate::overlay::topmost_noactivate(h.0 as isize);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
             }
-            std::thread::sleep(std::time::Duration::from_secs(1));
         });
     }
 
