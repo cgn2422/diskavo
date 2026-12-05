@@ -287,6 +287,16 @@ fn force_to_front(hwnd: isize) {
     }
 }
 
+/// Pencereyi Win32 düzeyinde doğrudan gizler (SW_SHOWNOACTIVATE ile açılan pencerelerde
+/// Tauri'nin iç görünürlük bayrağı false kalsa bile pencere kesin olarak gizlenir).
+#[cfg(windows)]
+pub(crate) fn hide_win32(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    unsafe {
+        ShowWindow(hwnd as HWND, SW_HIDE);
+    }
+}
+
 /// Pencereyi başka pencereleri etkinleştirmeden görünür yapıp en üst katmana alır (oyunu alta almaz).
 #[cfg(windows)]
 pub(crate) fn show_noactivate(hwnd: isize) {
@@ -414,7 +424,13 @@ pub fn hide_overlay(app: &AppHandle) {
     // Kapatmadan önce ön plan panelin kendisiyse (odak almıştı), kapanınca eski pencereye dönülmeli
     #[cfg(windows)]
     let was_ours = foreground_is_ours();
-    if let Some(w) = app.get_webview_window("overlay") { let _ = w.hide(); }
+    if let Some(w) = app.get_webview_window("overlay") {
+        #[cfg(windows)]
+        if let Ok(h) = w.hwnd() {
+            hide_win32(h.0 as isize);
+        }
+        let _ = w.hide();
+    }
     VISIBLE.store(false, Ordering::SeqCst);
     #[cfg(windows)]
     {

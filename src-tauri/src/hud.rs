@@ -871,6 +871,10 @@ impl HudManager {
                 log_hud("apply: WARN — HUD window missing after ensure_window");
             }
         } else if let Some(w) = app.get_webview_window("hud") {
+            #[cfg(windows)]
+            if let Ok(h) = w.hwnd() {
+                crate::overlay::hide_win32(h.0 as isize);
+            }
             let _ = w.hide();
             log_hud("apply: HUD window hidden");
         }
