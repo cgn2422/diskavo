@@ -45,6 +45,11 @@ static HK_DOWN: AtomicBool = AtomicBool::new(false);
 static PREV_FG: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 #[cfg(windows)]
 static GAME_SHOWN: AtomicBool = AtomicBool::new(false);
+// Oyunun ClipCursor kısıtı ve imleç konumu: panel kapanınca geri yüklenir ki fare 2. monitöre kaçmasın
+#[cfg(windows)]
+static SAVED_CLIP: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+#[cfg(windows)]
+static SAVED_CURSOR: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
 #[cfg(windows)]
 unsafe extern "system" fn kb_hook_proc(code: i32, wparam: usize, lparam: LPARAM) -> isize {
@@ -352,14 +357,76 @@ fn fullscreen_app_in_front() -> bool {
     }
 }
 
-/// Oyun imleci kilitlemiş/gizlemiş olabilir: kısıtı kaldırıp imleci panelin ortasına taşır ki panele tıklanabilsin.
+/// Oyun imleci kilitlemiş/gizlemiş olabilir: mevcut ClipCursor kısıtını ve imleç konumunu
+/// kaydeder, kısıtı geçici kaldırıp imleci panelin ortasına taşır ki panele tıklanabilsin.
 #[cfg(windows)]
 fn free_cursor_to(hwnd: isize) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetWindowRect, SetCursorPos};
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ClipCursor, GetClipCursor, GetCursorPos, GetSystemMetrics, GetWindowRect, SetCursorPos,
+        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
     unsafe {
+        let mut clip: RECT = std::mem::zeroed();
+        if GetClipCursor(&mut clip) != 0 {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            let restricted = clip.left > vx
+                || clip.top > vy
+                || clip.right < vx + vw
+                || clip.bottom < vy + vh;
+            if let Ok(mut g) = SAVED_CLIP.lock() {
+                *g = if restricted {
+                    Some((clip.left, clip.top, clip.right, clip.bottom))
+                } else {
+                    None
+                };
+            }
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut pt) != 0 {
+            if let Ok(mut g) = SAVED_CURSOR.lock() {
+                *g = Some((pt.x, pt.y));
+            }
+        }
         ClipCursor(std::ptr::null());
-        let mut r: windows_sys::Win32::Foundation::RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd as HWND, &mut r) != 0 { SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2); }
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd as HWND, &mut r) != 0 {
+            SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        }
+    }
+}
+
+/// Panel kapanınca oyunun eski ClipCursor kısıtını ve imleç konumunu geri yükler
+/// (aksi hâlde Borderless oyunda kamera çevirirken fare 2. monitöre kaçar).
+#[cfg(windows)]
+fn restore_game_cursor() {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetWindowRect, SetCursorPos};
+    let saved_clip = SAVED_CLIP.lock().ok().and_then(|mut g| g.take());
+    let saved_cur = SAVED_CURSOR.lock().ok().and_then(|mut g| g.take());
+    if !GAME_SHOWN.load(Ordering::SeqCst) {
+        return;
+    }
+    unsafe {
+        if let Some((x, y)) = saved_cur {
+            SetCursorPos(x, y);
+        } else {
+            let prev = PREV_FG.load(Ordering::SeqCst);
+            if prev != 0 {
+                let mut r: RECT = std::mem::zeroed();
+                if GetWindowRect(prev as HWND, &mut r) != 0 {
+                    SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                }
+            }
+        }
+        if let Some((left, top, right, bottom)) = saved_clip {
+            let r = RECT { left, top, right, bottom };
+            ClipCursor(&r);
+            log_overlay(&format!("restored ClipCursor ({left},{top},{right},{bottom})"));
+        }
     }
 }
 
@@ -435,6 +502,7 @@ pub fn hide_overlay(app: &AppHandle) {
     #[cfg(windows)]
     {
         restore_previous_foreground(was_ours);
+        restore_game_cursor();
         // Etkinleştirme değişimi eşzamansız olabilir: kısa süre sonra bir kez daha kontrol et
         std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(180)); restore_previous_foreground(was_ours); });
     }
