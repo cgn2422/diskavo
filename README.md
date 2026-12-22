@@ -1,6 +1,6 @@
 # Diskavo
 
-[![CI](https://github.com/Cagan2112/diskavo/actions/workflows/ci.yml/badge.svg)](https://github.com/Cagan2112/diskavo/actions/workflows/ci.yml)
+[![CI](https://github.com/cgn2422/diskavo/actions/workflows/ci.yml/badge.svg)](https://github.com/cgn2422/diskavo/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20(x64)-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![Offline](https://img.shields.io/badge/privacy-100%25%20offline%20%E2%80%A2%20zero%20telemetry-brightgreen)
@@ -34,7 +34,7 @@
 ## Download & Installation
 
 ### Prebuilt Windows Installer (Recommended)
-Download `Diskavo_1.0.0_x64-setup.exe` (with `SHA256SUMS.txt` checksum verification) from the **[Latest Release](https://github.com/Cagan2112/diskavo/releases/latest)** page and run it.
+Download `Diskavo_1.0.0_x64-setup.exe` (with `SHA256SUMS.txt` checksum verification) from the **[Latest Release](https://github.com/cgn2422/diskavo/releases/latest)** page and run it.
 
 > [!NOTE]
 > **Windows SmartScreen:** Because Diskavo is an independent open-source project without a paid code-signing certificate yet, Windows SmartScreen may show *"Windows protected your PC"* on first run. Click **More info → Run anyway** to install, or verify and build directly from source below.

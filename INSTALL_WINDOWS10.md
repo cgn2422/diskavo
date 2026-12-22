@@ -27,7 +27,7 @@ This guide covers installing, running, and building **Diskavo** on Windows 10 an
 ## Installation & Running
 
 ### Option 1: Prebuilt Installer (Recommended)
-1. Download `Diskavo_1.0.0_x64-setup.exe` from the **[GitHub Releases](https://github.com/Cagan2112/diskavo/releases/latest)** page.
+1. Download `Diskavo_1.0.0_x64-setup.exe` from the **[GitHub Releases](https://github.com/cgn2422/diskavo/releases/latest)** page.
 2. Run the installer and follow the on-screen steps.
 3. Launch **Diskavo** from the Start Menu or desktop shortcut.
 

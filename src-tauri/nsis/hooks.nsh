@@ -3,7 +3,7 @@
   !define MUI_FINISHPAGE_RUN "$INSTDIR\${MAINBINARYNAME}.exe"
   !define MUI_FINISHPAGE_RUN_TEXT "Launch Diskavo now"
   !define MUI_FINISHPAGE_LINK "Diskavo - Local disk analyzer, transparent cleaner & quick control panel"
-  !define MUI_FINISHPAGE_LINK_LOCATION "https://github.com/Cagan2112/diskavo"
+  !define MUI_FINISHPAGE_LINK_LOCATION "https://github.com/cgn2422/diskavo"
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
