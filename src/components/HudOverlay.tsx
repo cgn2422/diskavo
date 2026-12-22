@@ -21,6 +21,7 @@ export interface HudConfig {
   gpu: boolean;
   fps: boolean;
   opacity: number;
+  monitor?: string | null;
 }
 
 /** Şeffaf, tıklanabilir olmayan, hep en üstte duran mini istatistik overlay'i. */

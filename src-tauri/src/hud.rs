@@ -25,12 +25,23 @@ pub struct HudConfig {
     pub gpu: bool,
     pub fps: bool,
     pub opacity: u8, // 20..100
+    #[serde(default)]
+    pub monitor: Option<String>, // None = primary monitor, Some(name) = specific monitor
 }
 
 impl Default for HudConfig {
     fn default() -> Self {
-        Self { enabled: false, corner: "tr".into(), cpu: true, ram: true, disk: true, gpu: true, fps: false, opacity: 80 }
+        Self { enabled: false, corner: "tr".into(), cpu: true, ram: true, disk: true, gpu: true, fps: false, opacity: 80, monitor: None }
     }
+}
+
+#[derive(Clone, Serialize)]
+pub struct HudMonitorInfo {
+    pub id: String,
+    pub label: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_primary: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -851,7 +862,7 @@ impl HudManager {
         log_hud(&format!("apply: enabled={} corner={} cpu={} ram={} disk={} gpu={} fps={} opacity={}", cfg.enabled, cfg.corner, cfg.cpu, cfg.ram, cfg.disk, cfg.gpu, cfg.fps, cfg.opacity));
         if cfg.enabled {
             ensure_window(app)?;
-            position_window(app, &cfg.corner).map_err(|e| {
+            position_window(app, &cfg.corner, cfg.monitor.as_deref()).map_err(|e| {
                 log_hud(&format!("position_window FAILED: {e}"));
                 e
             })?;
@@ -911,9 +922,65 @@ fn ensure_window(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn position_window(app: &AppHandle, corner: &str) -> Result<(), String> {
+fn monitor_id_of(m: &tauri::Monitor, idx: usize) -> String {
+    m.name()
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("monitor-{idx}"))
+}
+
+#[tauri::command]
+pub fn hud_list_monitors(app: AppHandle) -> Vec<HudMonitorInfo> {
+    let monitors = app.available_monitors().unwrap_or_default();
+    let primary = app.primary_monitor().ok().flatten();
+    let primary_pos = primary.as_ref().map(|p| (p.position().x, p.position().y, p.size().width, p.size().height));
+    monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let pos = m.position();
+            let sz = m.size();
+            let is_primary = primary_pos == Some((pos.x, pos.y, sz.width, sz.height));
+            let id = monitor_id_of(m, i);
+            let num = i + 1;
+            let suffix = if is_primary {
+                crate::i18n::l(" (Ana)", " (Primary)")
+            } else {
+                ""
+            };
+            let prefix = crate::i18n::l("Ekran", "Display");
+            HudMonitorInfo {
+                id,
+                label: format!("{prefix} {num} — {}×{}{suffix}", sz.width, sz.height),
+                width: sz.width,
+                height: sz.height,
+                is_primary,
+            }
+        })
+        .collect()
+}
+
+fn position_window(app: &AppHandle, corner: &str, monitor_id: Option<&str>) -> Result<(), String> {
     let w = app.get_webview_window("hud").ok_or_else(|| "HUD window missing".to_string())?;
-    let monitor = w.current_monitor().map_err(|e| e.to_string())?.ok_or_else(|| "no monitor".to_string())?;
+    let chosen = monitor_id
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .and_then(|wanted| {
+            w.available_monitors()
+                .ok()?
+                .into_iter()
+                .enumerate()
+                .find(|(i, m)| monitor_id_of(m, *i) == wanted)
+                .map(|(_, m)| m)
+        });
+    let monitor = match chosen {
+        Some(m) => m,
+        None => w
+            .primary_monitor()
+            .map_err(|e| e.to_string())?
+            .or_else(|| w.current_monitor().ok().flatten())
+            .ok_or_else(|| "no monitor".to_string())?,
+    };
     let size = monitor.size();
     let pos = monitor.position();
     let scale = monitor.scale_factor();
@@ -927,7 +994,8 @@ fn position_window(app: &AppHandle, corner: &str) -> Result<(), String> {
         "bl" => (pos.x + margin_x, pos.y + size.height as i32 - win_h - margin_y),
         _ => (pos.x + size.width as i32 - win_w - margin_x, pos.y + size.height as i32 - win_h - margin_y),
     };
-    w.set_position(tauri::LogicalPosition::new(x as f64 / scale, y as f64 / scale)).map_err(|e| e.to_string())
+    w.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -988,8 +1056,12 @@ pub async fn hud_set_config(
     gpu: bool,
     fps: bool,
     opacity: u8,
+    monitor: Option<String>,
 ) -> Result<(), String> {
-    log_hud(&format!("hud_set_config called: enabled={} corner={} fps={} opacity={opacity}", enabled, corner, fps));
+    log_hud(&format!(
+        "hud_set_config called: enabled={} corner={} fps={} opacity={opacity} monitor={monitor:?}",
+        enabled, corner, fps
+    ));
     {
         let mut cfg = config().lock().unwrap_or_else(|e| e.into_inner());
         cfg.enabled = enabled;
@@ -1000,6 +1072,7 @@ pub async fn hud_set_config(
         cfg.gpu = gpu;
         cfg.fps = fps;
         cfg.opacity = opacity.clamp(20, 100);
+        cfg.monitor = monitor.filter(|s| !s.trim().is_empty());
         cfg.save();
     }
     let cfg = config().lock().unwrap_or_else(|e| e.into_inner()).clone();

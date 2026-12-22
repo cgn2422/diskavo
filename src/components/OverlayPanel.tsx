@@ -3,9 +3,9 @@ import {
   Copy, FileText, Image as ImageIcon,
   Pin, PinOff, Search, Trash2, X, Music2, Play, Pause, SkipBack, SkipForward, Volume2, VolumeX, Volume1, } from 'lucide-react';
 import {
-  AppWindowInfo, HudConfig, ClipItem, OverlayConfig, MediaState,
+  AppWindowInfo, HudConfig, HudMonitorInfo, ClipItem, OverlayConfig, MediaState,
   cbClear, cbCopy, cbEnabled, cbGetRetention, cbHistory, cbRemove, cbSetEnabled, cbSetRetention, cbTogglePin,
-  hudGetConfig, hudSetConfig, installPresentmon, overlayEndTask, overlayHide, overlayListApps, presentmonAvailable,
+  hudGetConfig, hudSetConfig, hudListMonitors, installPresentmon, overlayEndTask, overlayHide, overlayListApps, presentmonAvailable,
   overlayGetConfig, overlaySetConfig, overlayOpenTaskManager, overlayOpenFileLocation,
   mediaGetState, mediaControl, mediaSeek, mediaSetVolume, mediaSetMute,
   onOverlayVisibility, paletteFocusWindow, paletteLaunchApp, paletteOpenPath, paletteReveal, paletteSystem, paletteWebSearch, paletteOpenMain, palettePaste,
@@ -66,6 +66,7 @@ export const OverlayPanel: React.FC = () => {
   }, []);
 
   const [hud, setHud] = useState<HudConfig | null>(null);
+  const [hudMonitors, setHudMonitors] = useState<HudMonitorInfo[]>([]);
   const [pmAvail, setPmAvail] = useState<boolean | null>(null);
   const [pmInstalling, setPmInstalling] = useState(false);
 
@@ -119,14 +120,16 @@ export const OverlayPanel: React.FC = () => {
   useEffect(() => {
     void (async () => {
       try {
-        const [cfg, pm, ocfg] = await Promise.all([
+        const [cfg, pm, ocfg, mons] = await Promise.all([
           hudGetConfig(),
           presentmonAvailable().catch(() => false),
           overlayGetConfig().catch(() => ({ side: 'left' as const, width: 460, hotkey: 'Alt+Q' })),
+          hudListMonitors().catch(() => [] as HudMonitorInfo[]),
         ]);
         setHud(cfg);
         setPmAvail(pm);
         setPanelCfg(ocfg);
+        setHudMonitors(mons);
       } catch { /* ignore */ }
     })();
   }, []);
@@ -515,6 +518,21 @@ export const OverlayPanel: React.FC = () => {
               </div>
 
               <hr className="border-line" />
+
+              {hudMonitors.length > 1 && (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-small text-fg">{t('settings.hud.monitor')}</span>
+                  <Select
+                    value={hud.monitor ?? ''}
+                    onChange={(e) => void saveHud({ ...hud, monitor: e.target.value || null })}
+                    className="w-52"
+                    options={[
+                      { value: '', label: t('settings.hud.monitor.primary') },
+                      ...hudMonitors.map((m) => ({ value: m.id, label: m.label })),
+                    ]}
+                  />
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-3">
                 <span className="text-small text-fg">{t('settings.hud.corner')}</span>

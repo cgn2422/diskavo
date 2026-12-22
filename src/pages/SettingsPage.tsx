@@ -4,7 +4,7 @@ import { Card, Page, PageHeader, Select, Button, Switch, cx } from '../component
 import { ThemePreference, getThemePreference, setThemePreference } from '../theme';
 import { useI18n, Lang } from '../i18n';
 import { loadPrefs, savePrefs, Prefs } from '../store';
-import { setExplorerIntegration, explorerIntegrationStatus, hudGetConfig, hudSetConfig, HudConfig, presentmonAvailable, installPresentmon, hudFpsNeedsPermission, grantFpsPermission, getAutostart, setAutostart } from '../api';
+import { setExplorerIntegration, explorerIntegrationStatus, hudGetConfig, hudSetConfig, hudListMonitors, HudConfig, HudMonitorInfo, presentmonAvailable, installPresentmon, hudFpsNeedsPermission, grantFpsPermission, getAutostart, setAutostart } from '../api';
 
 const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
   <div className="grid grid-cols-[200px_1fr] gap-6 py-3 border-b border-line last:border-0">
@@ -23,7 +23,8 @@ export const SettingsPage: React.FC = () => {
   const [prefs, setPrefs] = useState<Prefs>(loadPrefs());
   const [explorerOn, setExplorerOn] = useState(false);
   const [explorerMsg, setExplorerMsg] = useState<string | null>(null);
-  const [hud, setHudState] = useState<HudConfig>({ enabled: false, corner: 'tr', cpu: true, ram: true, disk: true, gpu: true, fps: false, opacity: 80 });
+  const [hud, setHudState] = useState<HudConfig>({ enabled: false, corner: 'tr', cpu: true, ram: true, disk: true, gpu: true, fps: false, opacity: 80, monitor: null });
+  const [hudMonitors, setHudMonitors] = useState<HudMonitorInfo[]>([]);
   const [hudError, setHudError] = useState<string | null>(null);
   const [presentmon, setPresentmon] = useState<boolean | null>(null);
   const [installing, setInstalling] = useState(false);
@@ -36,6 +37,7 @@ export const SettingsPage: React.FC = () => {
   useEffect(() => {
     void explorerIntegrationStatus().then(setExplorerOn).catch(() => {});
     hudGetConfig().then(setHudState).catch(() => {});
+    hudListMonitors().then(setHudMonitors).catch(() => {});
     getAutostart().then(setAutostartState).catch(() => {});
     presentmonAvailable().then(setPresentmon).catch(() => setPresentmon(null));
     hudFpsNeedsPermission().then(setFpsNeedsPerm).catch(() => {});
@@ -209,6 +211,21 @@ export const SettingsPage: React.FC = () => {
           {hudError && <p className="text-caption text-danger break-all" role="alert">{hudError}</p>}
           {hud.enabled && (
             <>
+              {hudMonitors.length > 1 && (
+                <div>
+                  <p className="text-caption font-medium text-fg-faint uppercase tracking-wide mb-1.5">{t('settings.hud.monitor')}</p>
+                  <Select
+                    aria-label={t('settings.hud.monitor')}
+                    value={hud.monitor ?? ''}
+                    onChange={(e) => setHud((h) => ({ ...h, monitor: e.target.value || null }))}
+                    className="max-w-md"
+                    options={[
+                      { value: '', label: t('settings.hud.monitor.primary') },
+                      ...hudMonitors.map((m) => ({ value: m.id, label: m.label })),
+                    ]}
+                  />
+                </div>
+              )}
               <div>
                 <p className="text-caption font-medium text-fg-faint uppercase tracking-wide mb-1.5">{t('settings.hud.corner')}</p>
                 <div className="grid grid-cols-4 gap-1.5 max-w-md">

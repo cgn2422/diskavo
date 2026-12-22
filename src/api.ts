@@ -61,18 +61,34 @@ export interface HudConfig {
   gpu: boolean;
   fps: boolean;
   opacity: number;
+  monitor?: string | null;
+}
+
+export interface HudMonitorInfo {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+  is_primary: boolean;
 }
 
 export async function hudGetConfig(): Promise<HudConfig> {
   if (!isTauri()) {
-    return { enabled: true, corner: 'tr', cpu: true, ram: true, disk: true, gpu: true, fps: false, opacity: 80 };
+    return { enabled: true, corner: 'tr', cpu: true, ram: true, disk: true, gpu: true, fps: false, opacity: 80, monitor: null };
   }
   return await invoke<HudConfig>('hud_get_config');
 }
 
 export async function hudSetConfig(cfg: HudConfig): Promise<void> {
   if (!isTauri()) return;
-  await invoke('hud_set_config', { ...cfg });
+  await invoke('hud_set_config', { ...cfg, monitor: cfg.monitor ?? null });
+}
+
+export async function hudListMonitors(): Promise<HudMonitorInfo[]> {
+  if (!isTauri()) {
+    return [{ id: 'primary', label: 'Display 1 — 1920×1080 (Primary)', width: 1920, height: 1080, is_primary: true }];
+  }
+  return await invoke<HudMonitorInfo[]>('hud_list_monitors');
 }
 
 /** Encrypted password vault */
