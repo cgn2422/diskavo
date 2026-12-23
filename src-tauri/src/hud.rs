@@ -517,7 +517,7 @@ mod pm_service {
         }
     }
 
-    fn foreground_app_pid() -> Option<u32> {
+    fn foreground_app_info() -> Option<(u32, Option<String>)> {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetForegroundWindow, GetWindowThreadProcessId,
         };
@@ -531,23 +531,54 @@ mod pm_service {
             if pid == 0 || pid == std::process::id() {
                 return None;
             }
-            if let Some(name) = process_exe_name(pid) {
-                if super::is_self_or_system_renderer(&name) {
+            let name = process_exe_name(pid);
+            if let Some(ref n) = name {
+                if super::is_self_or_system_renderer(n) {
                     return None;
                 }
             }
-            Some(pid)
+            Some((pid, name))
         }
+    }
+
+    fn visible_window_pids() -> std::collections::HashSet<u32> {
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
+        };
+        unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            if IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
+                let mut pid: u32 = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                if pid != 0 {
+                    let set = &mut *(lparam as *mut std::collections::HashSet<u32>);
+                    set.insert(pid);
+                }
+            }
+            1
+        }
+        let mut set = std::collections::HashSet::new();
+        unsafe {
+            EnumWindows(Some(cb), &mut set as *mut _ as LPARAM);
+        }
+        set
     }
 
     pub struct PmServiceSession {
         session: *mut c_void,
         query: *mut c_void,
-        tracked_pid: Option<u32>,
+        /// Foreground app PIDs (includes all sibling/GPU child PIDs with the same exe name).
+        fg_pids: std::collections::HashSet<u32>,
+        /// All currently tracked PIDs (foreground siblings + other visible window apps).
+        tracked_pids: std::collections::HashSet<u32>,
+        last_fg_name: Option<String>,
+        last_refresh: std::time::Instant,
+        logged_first_fps: bool,
         off_disp: usize,
         off_pres: usize,
         stride: usize,
         blob: Vec<u8>,
+        sys: sysinfo::System,
         close_session: FnCloseSession,
         start_tracking: FnStartTracking,
         stop_tracking: FnStopTracking,
@@ -613,7 +644,7 @@ mod pm_service {
                     &mut query,
                     elements.as_mut_ptr(),
                     elements.len() as u64,
-                    1000.0,
+                    1500.0,
                     100.0,
                 )
             };
@@ -633,11 +664,16 @@ mod pm_service {
             Some(Self {
                 session,
                 query,
-                tracked_pid: None,
+                fg_pids: std::collections::HashSet::new(),
+                tracked_pids: std::collections::HashSet::new(),
+                last_fg_name: None,
+                last_refresh: std::time::Instant::now() - std::time::Duration::from_secs(10),
+                logged_first_fps: false,
                 off_disp,
                 off_pres,
                 stride,
                 blob: vec![0u8; stride * 16],
+                sys: sysinfo::System::new(),
                 close_session,
                 start_tracking,
                 stop_tracking,
@@ -646,23 +682,95 @@ mod pm_service {
             })
         }
 
-        pub fn sample_fps(&mut self) -> Result<Option<f32>, u32> {
-            if let Some(fg_pid) = foreground_app_pid() {
-                if self.tracked_pid != Some(fg_pid) {
-                    if let Some(old) = self.tracked_pid.take() {
-                        let _ = unsafe { (self.stop_tracking)(self.session, old) };
+        fn refresh_tracked_pids(&mut self) -> Result<(), u32> {
+            use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+            let fg = foreground_app_info();
+            let fg_name_low = fg.as_ref().and_then(|(_, n)| n.as_ref()).map(|s| s.to_ascii_lowercase());
+            let fg_changed = fg_name_low.is_some() && fg_name_low != self.last_fg_name;
+            let periodic = self.last_refresh.elapsed() >= std::time::Duration::from_secs(3);
+            if !fg_changed && !periodic && !self.tracked_pids.is_empty() {
+                return Ok(());
+            }
+            self.last_refresh = std::time::Instant::now();
+            if let Some(ref n) = fg_name_low {
+                self.last_fg_name = Some(n.clone());
+            }
+
+            self.sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                ProcessRefreshKind::new(),
+            );
+            let self_pid = std::process::id();
+            let vis_pids = visible_window_pids();
+            let mut vis_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+            for (pid, proc_) in self.sys.processes() {
+                let p = pid.as_u32();
+                if vis_pids.contains(&p) {
+                    let n = proc_.name().to_string_lossy().to_ascii_lowercase();
+                    if !super::is_self_or_system_renderer(&n) {
+                        vis_names.insert(n);
                     }
-                    let st = unsafe { (self.start_tracking)(self.session, fg_pid) };
+                }
+            }
+            // Also include live wallpaper engines when visible on desktop
+            vis_names.insert("wallpaper32.exe".to_string());
+            vis_names.insert("wallpaper64.exe".to_string());
+
+            let mut new_fg: std::collections::HashSet<u32> = std::collections::HashSet::new();
+            let mut desired: std::collections::HashSet<u32> = std::collections::HashSet::new();
+
+            if let Some((fg_pid, _)) = fg {
+                new_fg.insert(fg_pid);
+                desired.insert(fg_pid);
+            }
+            // 1) All sibling PIDs of the foreground app (catches Chromium/Electron/game GPU child processes)
+            if let Some(ref target_name) = self.last_fg_name {
+                for (pid, proc_) in self.sys.processes() {
+                    let p = pid.as_u32();
+                    if p == self_pid { continue; }
+                    if proc_.name().to_string_lossy().eq_ignore_ascii_case(target_name) {
+                        new_fg.insert(p);
+                        desired.insert(p);
+                        if new_fg.len() >= 24 { break; }
+                    }
+                }
+            }
+            // 2) Other visible window apps & their sibling GPU processes (games on another monitor, videos, etc.)
+            for (pid, proc_) in self.sys.processes() {
+                if desired.len() >= 56 { break; }
+                let p = pid.as_u32();
+                if p == self_pid || desired.contains(&p) { continue; }
+                let n = proc_.name().to_string_lossy().to_ascii_lowercase();
+                if vis_names.contains(&n) && !super::is_self_or_system_renderer(&n) {
+                    desired.insert(p);
+                }
+            }
+
+            // Stop tracking processes no longer desired
+            let to_stop: Vec<u32> = self.tracked_pids.difference(&desired).copied().collect();
+            for p in to_stop {
+                let _ = unsafe { (self.stop_tracking)(self.session, p) };
+                self.tracked_pids.remove(&p);
+            }
+            // Start tracking new processes
+            for p in desired {
+                if !self.tracked_pids.contains(&p) {
+                    let st = unsafe { (self.start_tracking)(self.session, p) };
                     if st == PM_STATUS_SUCCESS || st == 7 /* ALREADY_TRACKING */ {
-                        self.tracked_pid = Some(fg_pid);
-                    } else if st == PM_STATUS_PIPE_ERROR || st == PM_STATUS_SESSION_NOT_OPEN || st == PM_STATUS_SERVICE_ERROR {
+                        self.tracked_pids.insert(p);
+                    } else if st == PM_STATUS_PIPE_ERROR
+                        || st == PM_STATUS_SESSION_NOT_OPEN
+                        || st == PM_STATUS_SERVICE_ERROR
+                    {
                         return Err(st);
                     }
                 }
             }
-            let Some(pid) = self.tracked_pid else {
-                return Ok(None);
-            };
+            self.fg_pids = new_fg;
+            Ok(())
+        }
+
+        fn poll_pid(&mut self, pid: u32) -> Result<Option<f32>, u32> {
             let max_sc = 16u32;
             let mut num_sc = max_sc;
             self.blob.fill(0);
@@ -701,22 +809,57 @@ mod pm_service {
                     }
                     Ok(best)
                 }
-                PM_STATUS_INVALID_PID => {
-                    let _ = unsafe { (self.stop_tracking)(self.session, pid) };
-                    self.tracked_pid = None;
-                    Ok(None)
-                }
-                PM_STATUS_PIPE_ERROR | PM_STATUS_SESSION_NOT_OPEN | PM_STATUS_SERVICE_ERROR => {
-                    Err(st)
-                }
+                PM_STATUS_INVALID_PID => Err(PM_STATUS_INVALID_PID),
+                PM_STATUS_PIPE_ERROR | PM_STATUS_SESSION_NOT_OPEN | PM_STATUS_SERVICE_ERROR => Err(st),
                 _ => Ok(None),
+            }
+        }
+
+        pub fn sample_fps(&mut self) -> Result<Option<f32>, u32> {
+            self.refresh_tracked_pids()?;
+            let pids: Vec<u32> = self.tracked_pids.iter().copied().collect();
+            let mut fg_best: Option<(u32, f32)> = None;
+            let mut bg_best: Option<(u32, f32)> = None;
+            let mut dead: Vec<u32> = Vec::new();
+
+            for pid in pids {
+                match self.poll_pid(pid) {
+                    Ok(Some(fps)) => {
+                        if self.fg_pids.contains(&pid) {
+                            if fg_best.map_or(true, |(_, b)| fps > b) {
+                                fg_best = Some((pid, fps));
+                            }
+                        } else if bg_best.map_or(true, |(_, b)| fps > b) {
+                            bg_best = Some((pid, fps));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(PM_STATUS_INVALID_PID) => dead.push(pid),
+                    Err(fatal) => return Err(fatal),
+                }
+            }
+            for p in dead {
+                let _ = unsafe { (self.stop_tracking)(self.session, p) };
+                self.tracked_pids.remove(&p);
+                self.fg_pids.remove(&p);
+            }
+            let chosen = fg_best.or(bg_best);
+            if let Some((pid, fps)) = chosen {
+                if !self.logged_first_fps {
+                    self.logged_first_fps = true;
+                    let name = process_exe_name(pid).unwrap_or_else(|| "unknown".into());
+                    super::log_hud(&format!("pm_service: first fps pid={pid} ({name}) fps={fps:.1}"));
+                }
+                Ok(Some(fps))
+            } else {
+                Ok(None)
             }
         }
     }
 
     impl Drop for PmServiceSession {
         fn drop(&mut self) {
-            if let Some(pid) = self.tracked_pid.take() {
+            for pid in self.tracked_pids.drain() {
                 let _ = unsafe { (self.stop_tracking)(self.session, pid) };
             }
             if !self.query.is_null() {
