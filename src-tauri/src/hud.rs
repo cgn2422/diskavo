@@ -428,9 +428,311 @@ fn perf_probe(want_gpu: bool, want_disk: bool) -> (Option<f32>, Option<f32>) {
     }
 }
 
-/// FPS via PresentMon 2.x (console application) if installed; otherwise unavailable.
-/// On Windows 11, PresentMon ETW capture requires either Administrator privileges
-/// or membership in `BUILTIN\Performance Log Users` (SID S-1-5-32-559).
+/// Native Intel PresentMon Service API (`PresentMonAPI2Loader.dll`).
+/// Talks to `PresentMonSharedService` (LocalSystem Windows service installed by Intel PresentMon)
+/// over its IPC pipe, so FPS works on Windows 11 WITHOUT Administrator rights, WITHOUT
+/// `Performance Log Users` group membership, and WITHOUT spawning a console child process.
+#[cfg(windows)]
+mod pm_service {
+    use std::ffi::c_void;
+    use std::path::PathBuf;
+
+    const PM_STATUS_SUCCESS: u32 = 0;
+    const PM_STATUS_SERVICE_ERROR: u32 = 4;
+    const PM_STATUS_INVALID_PID: u32 = 6;
+    const PM_STATUS_PIPE_ERROR: u32 = 12;
+    const PM_STATUS_SESSION_NOT_OPEN: u32 = 13;
+
+    const PM_METRIC_DISPLAYED_FPS: u32 = 11;
+    const PM_METRIC_PRESENTED_FPS: u32 = 12;
+    const PM_STAT_AVG: u32 = 1;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct PmQueryElement {
+        metric: u32,
+        stat: u32,
+        device_id: u32,
+        array_index: u32,
+        data_offset: u64,
+        data_size: u64,
+    }
+
+    type FnOpenSession = unsafe extern "C" fn(*mut *mut c_void) -> u32;
+    type FnCloseSession = unsafe extern "C" fn(*mut c_void) -> u32;
+    type FnStartTracking = unsafe extern "C" fn(*mut c_void, u32) -> u32;
+    type FnStopTracking = unsafe extern "C" fn(*mut c_void, u32) -> u32;
+    type FnSetEtwFlush = unsafe extern "C" fn(*mut c_void, u32) -> u32;
+    type FnRegisterDynamic = unsafe extern "C" fn(
+        *mut c_void,
+        *mut *mut c_void,
+        *mut PmQueryElement,
+        u64,
+        f64,
+        f64,
+    ) -> u32;
+    type FnFreeDynamic = unsafe extern "C" fn(*mut c_void) -> u32;
+    type FnPollDynamic = unsafe extern "C" fn(*mut c_void, u32, *mut u8, *mut u32) -> u32;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
+        fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
+    }
+
+    pub fn find_api_dll() -> Option<PathBuf> {
+        for c in [
+            r"C:\Program Files\Intel\PresentMon\SDK\PresentMonAPI2Loader.dll",
+            r"C:\Program Files\Intel\PresentMon\PresentMonApplication\PresentMonAPI2Loader.dll",
+            r"C:\Program Files (x86)\Intel\PresentMon\SDK\PresentMonAPI2Loader.dll",
+            r"C:\Program Files (x86)\Intel\PresentMon\PresentMonApplication\PresentMonAPI2Loader.dll",
+        ] {
+            let p = PathBuf::from(c);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    fn process_exe_name(pid: u32) -> Option<String> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let mut buf = [0u16; 512];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+            CloseHandle(h);
+            if ok == 0 || len == 0 {
+                return None;
+            }
+            let full = String::from_utf16_lossy(&buf[..len as usize]);
+            full.rsplit(['\\', '/']).next().map(|s| s.to_string())
+        }
+    }
+
+    fn foreground_app_pid() -> Option<u32> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_null() {
+                return None;
+            }
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 || pid == std::process::id() {
+                return None;
+            }
+            if let Some(name) = process_exe_name(pid) {
+                if super::is_self_or_system_renderer(&name) {
+                    return None;
+                }
+            }
+            Some(pid)
+        }
+    }
+
+    pub struct PmServiceSession {
+        session: *mut c_void,
+        query: *mut c_void,
+        tracked_pid: Option<u32>,
+        off_disp: usize,
+        off_pres: usize,
+        stride: usize,
+        blob: Vec<u8>,
+        close_session: FnCloseSession,
+        start_tracking: FnStartTracking,
+        stop_tracking: FnStopTracking,
+        free_dynamic: FnFreeDynamic,
+        poll_dynamic: FnPollDynamic,
+    }
+
+    unsafe impl Send for PmServiceSession {}
+
+    impl PmServiceSession {
+        pub fn connect() -> Option<Self> {
+            let dll_path = find_api_dll()?;
+            let mut wide: Vec<u16> = dll_path.as_os_str().to_string_lossy().encode_utf16().collect();
+            wide.push(0);
+            let h = unsafe { LoadLibraryW(wide.as_ptr()) };
+            if h.is_null() {
+                super::log_hud(&format!("pm_service: LoadLibraryW failed for {}", dll_path.display()));
+                return None;
+            }
+            macro_rules! sym {
+                ($name:literal, $ty:ty) => {{
+                    let p = unsafe { GetProcAddress(h, concat!($name, "\0").as_ptr()) };
+                    if p.is_null() {
+                        super::log_hud(concat!("pm_service: missing symbol ", $name));
+                        return None;
+                    }
+                    unsafe { std::mem::transmute::<*const c_void, $ty>(p) }
+                }};
+            }
+            let open_session = sym!("pmOpenSession", FnOpenSession);
+            let close_session = sym!("pmCloseSession", FnCloseSession);
+            let start_tracking = sym!("pmStartTrackingProcess", FnStartTracking);
+            let stop_tracking = sym!("pmStopTrackingProcess", FnStopTracking);
+            let set_etw_flush = sym!("pmSetEtwFlushPeriod", FnSetEtwFlush);
+            let register_dynamic = sym!("pmRegisterDynamicQuery", FnRegisterDynamic);
+            let free_dynamic = sym!("pmFreeDynamicQuery", FnFreeDynamic);
+            let poll_dynamic = sym!("pmPollDynamicQuery", FnPollDynamic);
+
+            let mut session: *mut c_void = std::ptr::null_mut();
+            let st = unsafe { open_session(&mut session) };
+            if st != PM_STATUS_SUCCESS || session.is_null() {
+                super::log_hud(&format!("pm_service: pmOpenSession failed status={st}"));
+                return None;
+            }
+            let _ = unsafe { set_etw_flush(session, 100) };
+
+            let mut elements = [
+                PmQueryElement {
+                    metric: PM_METRIC_DISPLAYED_FPS,
+                    stat: PM_STAT_AVG,
+                    ..Default::default()
+                },
+                PmQueryElement {
+                    metric: PM_METRIC_PRESENTED_FPS,
+                    stat: PM_STAT_AVG,
+                    ..Default::default()
+                },
+            ];
+            let mut query: *mut c_void = std::ptr::null_mut();
+            let st_q = unsafe {
+                register_dynamic(
+                    session,
+                    &mut query,
+                    elements.as_mut_ptr(),
+                    elements.len() as u64,
+                    1000.0,
+                    100.0,
+                )
+            };
+            if st_q != PM_STATUS_SUCCESS || query.is_null() {
+                super::log_hud(&format!("pm_service: pmRegisterDynamicQuery failed status={st_q}"));
+                unsafe { close_session(session) };
+                return None;
+            }
+            let off_disp = elements[0].data_offset as usize;
+            let off_pres = elements[1].data_offset as usize;
+            let end0 = (elements[0].data_offset + elements[0].data_size) as usize;
+            let end1 = (elements[1].data_offset + elements[1].data_size) as usize;
+            let stride = end0.max(end1).max(16);
+            super::log_hud(&format!(
+                "pm_service: connected (off_disp={off_disp}, off_pres={off_pres}, stride={stride})"
+            ));
+            Some(Self {
+                session,
+                query,
+                tracked_pid: None,
+                off_disp,
+                off_pres,
+                stride,
+                blob: vec![0u8; stride * 16],
+                close_session,
+                start_tracking,
+                stop_tracking,
+                free_dynamic,
+                poll_dynamic,
+            })
+        }
+
+        pub fn sample_fps(&mut self) -> Result<Option<f32>, u32> {
+            if let Some(fg_pid) = foreground_app_pid() {
+                if self.tracked_pid != Some(fg_pid) {
+                    if let Some(old) = self.tracked_pid.take() {
+                        let _ = unsafe { (self.stop_tracking)(self.session, old) };
+                    }
+                    let st = unsafe { (self.start_tracking)(self.session, fg_pid) };
+                    if st == PM_STATUS_SUCCESS || st == 7 /* ALREADY_TRACKING */ {
+                        self.tracked_pid = Some(fg_pid);
+                    } else if st == PM_STATUS_PIPE_ERROR || st == PM_STATUS_SESSION_NOT_OPEN || st == PM_STATUS_SERVICE_ERROR {
+                        return Err(st);
+                    }
+                }
+            }
+            let Some(pid) = self.tracked_pid else {
+                return Ok(None);
+            };
+            let max_sc = 16u32;
+            let mut num_sc = max_sc;
+            self.blob.fill(0);
+            let st = unsafe { (self.poll_dynamic)(self.query, pid, self.blob.as_mut_ptr(), &mut num_sc) };
+            match st {
+                PM_STATUS_SUCCESS => {
+                    let count = (num_sc as usize).min(max_sc as usize);
+                    let mut best: Option<f32> = None;
+                    for sc in 0..count {
+                        let base = sc * self.stride;
+                        if base + self.off_disp + 8 > self.blob.len()
+                            || base + self.off_pres + 8 > self.blob.len()
+                        {
+                            break;
+                        }
+                        let disp = f64::from_le_bytes(
+                            self.blob[base + self.off_disp..base + self.off_disp + 8]
+                                .try_into()
+                                .unwrap_or([0; 8]),
+                        );
+                        let pres = f64::from_le_bytes(
+                            self.blob[base + self.off_pres..base + self.off_pres + 8]
+                                .try_into()
+                                .unwrap_or([0; 8]),
+                        );
+                        let fps = if disp.is_finite() && disp > 0.5 && disp < 10000.0 {
+                            disp as f32
+                        } else if pres.is_finite() && pres > 0.5 && pres < 10000.0 {
+                            pres as f32
+                        } else {
+                            0.0
+                        };
+                        if fps > 0.5 {
+                            best = Some(best.map_or(fps, |b| b.max(fps)));
+                        }
+                    }
+                    Ok(best)
+                }
+                PM_STATUS_INVALID_PID => {
+                    let _ = unsafe { (self.stop_tracking)(self.session, pid) };
+                    self.tracked_pid = None;
+                    Ok(None)
+                }
+                PM_STATUS_PIPE_ERROR | PM_STATUS_SESSION_NOT_OPEN | PM_STATUS_SERVICE_ERROR => {
+                    Err(st)
+                }
+                _ => Ok(None),
+            }
+        }
+    }
+
+    impl Drop for PmServiceSession {
+        fn drop(&mut self) {
+            if let Some(pid) = self.tracked_pid.take() {
+                let _ = unsafe { (self.stop_tracking)(self.session, pid) };
+            }
+            if !self.query.is_null() {
+                let _ = unsafe { (self.free_dynamic)(self.query) };
+            }
+            if !self.session.is_null() {
+                let _ = unsafe { (self.close_session)(self.session) };
+            }
+        }
+    }
+}
+
+/// FPS via PresentMon 2.x (service API primary, console application fallback).
+/// On Windows 11, PresentMonSharedService works without Administrator rights;
+/// only the console CLI fallback requires Administrator privileges or membership
+/// in `BUILTIN\Performance Log Users` (SID S-1-5-32-559).
 static PRESENTMON_PATH: OnceLock<Mutex<Option<std::path::PathBuf>>> = OnceLock::new();
 static FPS_NEEDS_PERMISSION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -546,14 +848,14 @@ fn fps_from_frames<'a>(frames: impl Iterator<Item = &'a (Instant, String, f64)>)
         e.1 += *ms;
     }
     let fps_of = |(c, s): &(u64, f64)| -> f32 { (*c as f64 * 1000.0 / *s) as f32 };
-    // En az 5 kare olsun (tek karelik gürültüyü ele).
+    // En az 2 kare olsun (tek karelik gürültüyü ele, düşük aktivitede '—' düşmesin).
     let named = per_app
         .iter()
         .filter(|(name, _)| **name != "<unknown>" && !is_self_or_system_renderer(name))
-        .filter(|(_, v)| v.0 >= 5 && v.1 > 0.0)
+        .filter(|(_, v)| v.0 >= 2 && v.1 > 0.0)
         .map(|(_, v)| fps_of(v))
         .fold(None, |acc: Option<f32>, v| Some(acc.map_or(v, |a| a.max(v))));
-    let unknown = per_app.get("<unknown>").filter(|v| v.0 >= 5 && v.1 > 0.0).map(fps_of);
+    let unknown = per_app.get("<unknown>").filter(|v| v.0 >= 2 && v.1 > 0.0).map(fps_of);
     named.or(unknown).filter(|f| *f > 1.0)
 }
 
@@ -660,6 +962,7 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
     #[cfg(windows)]
     bind_child_to_kill_job(&child);
     log_hud(&format!("presentmon: started ({})", pm.display()));
+    let header_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     if let Some(stderr) = child.stderr.take() {
         std::thread::spawn(move || {
             let mut err_reader = BufReader::new(stderr);
@@ -675,11 +978,16 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
                 let line = String::from_utf8_lossy(&ebuf).trim().to_string();
                 if line.is_empty() { continue; }
                 let low = line.to_ascii_lowercase();
-                if low.contains("access denied")
-                    || low.contains("elevat")
-                    || low.contains("administrator")
-                    || low.contains("performance log users")
-                    || low.contains("permission")
+                // PresentMon prints a harmless "warning: PresentMon requires elevated privilege..."
+                // even when ETW capture works fine. Only treat actual error lines as permission blocks.
+                let is_warning = low.starts_with("warning:");
+                if !is_warning
+                    && (low.contains("access denied")
+                        || low.contains("failed to start trace session")
+                        || low.contains("error: presentmon requires")
+                        || low.contains("performance log users")
+                        || low.contains("permission")
+                        || low.contains("(5)"))
                 {
                     FPS_NEEDS_PERMISSION.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -692,6 +1000,7 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
     }
     let stdout = child.stdout.take()?;
     let frames = frames.clone();
+    let header_seen_out = header_seen.clone();
     std::thread::spawn(move || {
         let mut cols: Option<(usize, usize)> = None;
         let mut logged_first = false;
@@ -701,7 +1010,15 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
             buf.clear();
             // Uyarı satırları UTF-16/geçersiz UTF-8 olabilir; bayt oku, hatalıyı atla (okuyucu ölmesin).
             match reader.read_until(b'\n', &mut buf) {
-                Ok(0) | Err(_) => { log_hud("presentmon: stdout closed"); break }
+                Ok(0) | Err(_) => {
+                    if !header_seen_out.load(std::sync::atomic::Ordering::Relaxed) {
+                        log_hud("presentmon: stdout closed BEFORE CSV header (likely ETW permission error)");
+                        FPS_NEEDS_PERMISSION.store(true, std::sync::atomic::Ordering::Relaxed);
+                    } else {
+                        log_hud("presentmon: stdout closed");
+                    }
+                    break;
+                }
                 Ok(_) => {}
             }
             buf.retain(|b| *b != 0);
@@ -712,7 +1029,18 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
             if cols.is_none() {
                 if line.starts_with("Application,") {
                     cols = presentmon_columns(&line);
+                    header_seen_out.store(true, std::sync::atomic::Ordering::Relaxed);
+                    FPS_NEEDS_PERMISSION.store(false, std::sync::atomic::Ordering::Relaxed);
                     log_hud(&format!("presentmon: header found cols={cols:?}"));
+                } else {
+                    let low = line.to_ascii_lowercase();
+                    if low.contains("access denied")
+                        || low.contains("failed to start trace session")
+                        || low.contains("performance log users")
+                    {
+                        FPS_NEEDS_PERMISSION.store(true, std::sync::atomic::Ordering::Relaxed);
+                        log_hud(&format!("presentmon stdout err: {line}"));
+                    }
                 }
                 continue;
             }
@@ -733,7 +1061,7 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
             let now = Instant::now();
             let mut q = frames.lock().unwrap_or_else(|e| e.into_inner());
             q.push_back((now, parts[ia].to_string(), ms));
-            while q.front().map_or(false, |f| now.duration_since(f.0) > std::time::Duration::from_millis(1200)) {
+            while q.front().map_or(false, |f| now.duration_since(f.0) > std::time::Duration::from_millis(2000)) {
                 q.pop_front();
             }
         }
@@ -741,22 +1069,57 @@ fn start_presentmon(pm: &std::path::Path, frames: &FrameBuf) -> Option<std::proc
     Some(child)
 }
 
-/// FPS'i arka planda örnekler (ana HUD döngüsünü beklemeden). Yalnızca HUD ve FPS açıkken
-/// PresentMon çalışır.
+/// FPS'i arka planda örnekler (ana HUD döngüsünü beklemeden). Yalnızca HUD ve FPS açıkken çalışır.
+/// Önce `PresentMonSharedService` API'sini dener (Windows 11'de yönetici izni olmadan çalışır);
+/// servis yoksa/kapalıysa PresentMon konsol CLI'a düşer.
 pub fn spawn_fps_sampler() {
     std::thread::spawn(|| {
         stop_leaked_etw_session();
         let frames: FrameBuf = Default::default();
         let mut child: Option<std::process::Child> = None;
         let mut retry_at = Instant::now();
+        #[cfg(windows)]
+        let mut svc: Option<pm_service::PmServiceSession> = None;
+        #[cfg(windows)]
+        let mut svc_retry_at = Instant::now();
+
         loop {
             let cfg = config().lock().unwrap_or_else(|e| e.into_inner()).clone();
             let want = cfg.enabled && cfg.fps;
             if want {
+                // 1) Primary: PresentMonSharedService via PresentMonAPI2Loader.dll (no admin needed on Win 11!)
+                #[cfg(windows)]
+                {
+                    if svc.is_none() && child.is_none() && Instant::now() >= svc_retry_at {
+                        svc = pm_service::PmServiceSession::connect();
+                        if svc.is_none() {
+                            svc_retry_at = Instant::now() + std::time::Duration::from_secs(30);
+                        } else {
+                            FPS_NEEDS_PERMISSION.store(false, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    if let Some(ref mut s) = svc {
+                        match s.sample_fps() {
+                            Ok(v) => {
+                                FPS_NEEDS_PERMISSION.store(false, std::sync::atomic::Ordering::Relaxed);
+                                set_fps_latest(v);
+                                std::thread::sleep(std::time::Duration::from_millis(500));
+                                continue;
+                            }
+                            Err(code) => {
+                                log_hud(&format!("pm_service: disconnected (status={code}), will reconnect/fallback"));
+                                svc = None;
+                                svc_retry_at = Instant::now() + std::time::Duration::from_secs(15);
+                            }
+                        }
+                    }
+                }
+
+                // 2) Fallback: PresentMon console CLI
                 if let Some(c) = child.as_mut() {
-                    if matches!(c.try_wait(), Ok(Some(_))) {
-                        log_hud("presentmon: process exited unexpectedly");
-                        child = None; // beklenmedik çıkış; kısa beklemeyle yeniden dene
+                    if let Ok(Some(exit)) = c.try_wait() {
+                        log_hud(&format!("presentmon: process exited unexpectedly ({exit})"));
+                        child = None;
                         retry_at = Instant::now() + std::time::Duration::from_secs(10);
                     }
                 }
@@ -771,13 +1134,17 @@ pub fn spawn_fps_sampler() {
                 let v = {
                     let mut q = frames.lock().unwrap_or_else(|e| e.into_inner());
                     let now = Instant::now();
-                    while q.front().map_or(false, |f| now.duration_since(f.0) > std::time::Duration::from_millis(1200)) {
+                    while q.front().map_or(false, |f| now.duration_since(f.0) > std::time::Duration::from_millis(2000)) {
                         q.pop_front();
                     }
                     fps_from_frames(q.iter())
                 };
                 set_fps_latest(v);
             } else {
+                #[cfg(windows)]
+                {
+                    svc = None;
+                }
                 if let Some(mut c) = child.take() {
                     let _ = c.kill();
                     let _ = c.wait();
@@ -894,6 +1261,10 @@ impl HudManager {
 }
 
 pub fn presentmon_available() -> bool {
+    #[cfg(windows)]
+    if pm_service::find_api_dll().is_some() {
+        return true;
+    }
     presentmon_path().is_some()
 }
 

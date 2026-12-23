@@ -15,8 +15,8 @@
   MessageBox MB_YESNO|MB_ICONQUESTION "Would you like to enable the FPS counter?$\r$\n$\r$\nIntel PresentMon (Intel, MIT licensed) will be installed silently if you choose Yes.$\r$\nIf you choose No, the HUD will still show CPU/RAM/Disk/GPU, and you can install$\r$\nPresentMon later from Settings." IDNO deepclean_skip_pm
     DetailPrint "Installing Intel PresentMon via winget..."
     ExecWait 'winget install Intel.PresentMon -e --accept-source-agreements --accept-package-agreements --silent'
-    ; Add current user to Performance Log Users (SID S-1-5-32-559) for Windows 11 ETW FPS capture
-    nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$sid = New-Object System.Security.Principal.SecurityIdentifier(\"S-1-5-32-559\"); $$grp = $$sid.Translate([System.Security.Principal.NTAccount]).Value.Split(\"\\\")[-1]; Add-LocalGroupMember -Group $$grp -Member \"$$env:USERDOMAIN\\$$env:USERNAME\" -ErrorAction SilentlyContinue"'
+    ; Add current user to Performance Log Users (SID S-1-5-32-559) via UAC as fallback if PresentMonSharedService is unavailable
+    nsExec::ExecToLog 'powershell -NoProfile -NonInteractive -WindowStyle Hidden -Command "Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -ArgumentList ''-NoProfile'',''-NonInteractive'',''-Command'',''$$sid = New-Object System.Security.Principal.SecurityIdentifier(\\\"S-1-5-32-559\\\"); $$grp = $$sid.Translate([System.Security.Principal.NTAccount]).Value.Split(\\\"\\\\\\\")[-1]; Add-LocalGroupMember -Group $$grp -Member \\\"$$env:USERDOMAIN\\$$env:USERNAME\\\" -ErrorAction SilentlyContinue''"'
     DetailPrint "PresentMon setup finished (if skipped or unavailable, the HUD still works normally)."
   deepclean_skip_pm:
 !macroend

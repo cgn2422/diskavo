@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import {
   Copy, FileText, Image as ImageIcon,
   Pin, PinOff, Search, Trash2, X, Music2, Play, Pause, SkipBack, SkipForward, Volume2, VolumeX, Volume1, } from 'lucide-react';
 import {
   AppWindowInfo, HudConfig, HudMonitorInfo, ClipItem, OverlayConfig, MediaState,
   cbClear, cbCopy, cbEnabled, cbGetRetention, cbHistory, cbRemove, cbSetEnabled, cbSetRetention, cbTogglePin,
-  hudGetConfig, hudSetConfig, hudListMonitors, installPresentmon, overlayEndTask, overlayHide, overlayListApps, presentmonAvailable,
+  hudGetConfig, hudSetConfig, hudListMonitors, hudFpsNeedsPermission, grantFpsPermission, relaunchElevated,
+  installPresentmon, overlayEndTask, overlayHide, overlayListApps, presentmonAvailable,
   overlayGetConfig, overlaySetConfig, overlayOpenTaskManager, overlayOpenFileLocation,
   mediaGetState, mediaControl, mediaSeek, mediaSetVolume, mediaSetMute,
   onOverlayVisibility, paletteFocusWindow, paletteLaunchApp, paletteOpenPath, paletteReveal, paletteSystem, paletteWebSearch, paletteOpenMain, palettePaste,
@@ -69,6 +71,21 @@ export const OverlayPanel: React.FC = () => {
   const [hudMonitors, setHudMonitors] = useState<HudMonitorInfo[]>([]);
   const [pmAvail, setPmAvail] = useState<boolean | null>(null);
   const [pmInstalling, setPmInstalling] = useState(false);
+  const [fpsNeedsPerm, setFpsNeedsPerm] = useState(false);
+  const [grantingPerm, setGrantingPerm] = useState(false);
+  const [permMsg, setPermMsg] = useState('');
+
+  useEffect(() => {
+    hudFpsNeedsPermission().then(setFpsNeedsPerm).catch(() => {});
+    let un: (() => void) | undefined;
+    let disposed = false;
+    void listen<{ fps_needs_permission?: boolean }>('hud-stats', (e) => {
+      if (typeof e.payload?.fps_needs_permission === 'boolean') {
+        setFpsNeedsPerm(e.payload.fps_needs_permission);
+      }
+    }).then((fn) => { if (disposed) fn(); else un = fn; }).catch(() => {});
+    return () => { disposed = true; un?.(); };
+  }, []);
 
   const [clipItems, setClipItems] = useState<ClipItem[]>([]);
   const [clipEnabled, setClipEnabled] = useState(true);
@@ -573,6 +590,34 @@ export const OverlayPanel: React.FC = () => {
                   }}>{pmInstalling ? '…' : t('settings.hud.installPm')}</button>
                 )}
               </div>
+              {hud.fps && pmAvail && fpsNeedsPerm && (
+                <div className="rounded-md border border-warning/40 bg-warning/10 p-2.5 space-y-2">
+                  <p className="text-caption text-fg">{t('settings.hud.fpsPermWarn')}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={grantingPerm}
+                      onClick={async () => {
+                        setGrantingPerm(true); setPermMsg('');
+                        try { await grantFpsPermission(); setPermMsg(t('settings.hud.fpsPermGranted')); }
+                        catch (e: any) { setPermMsg(String(e?.message ?? e)); }
+                        finally { setGrantingPerm(false); }
+                      }}
+                      className="px-2.5 py-1 rounded border border-line bg-surface text-caption text-fg hover:bg-hover cursor-pointer disabled:opacity-50"
+                    >{t('settings.hud.grantFpsPerm')}</button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setPermMsg('');
+                        try { await relaunchElevated(); }
+                        catch (e: any) { setPermMsg(String(e?.message ?? e)); }
+                      }}
+                      className="px-2.5 py-1 rounded bg-accent text-white text-caption hover:opacity-90 cursor-pointer"
+                    >{t('settings.hud.restartAdmin')}</button>
+                  </div>
+                  {permMsg && <p className="text-caption text-fg-muted">{permMsg}</p>}
+                </div>
+              )}
             </>)}
           </div>
         )}

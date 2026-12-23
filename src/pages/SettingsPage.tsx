@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { Monitor, Sun, Moon, Lock, Archive, Ban, Info, LucideIcon, Globe, Bell } from 'lucide-react';
 import { Card, Page, PageHeader, Select, Button, Switch, cx } from '../components/ui';
 import { ThemePreference, getThemePreference, setThemePreference } from '../theme';
 import { useI18n, Lang } from '../i18n';
 import { loadPrefs, savePrefs, Prefs } from '../store';
-import { setExplorerIntegration, explorerIntegrationStatus, hudGetConfig, hudSetConfig, hudListMonitors, HudConfig, HudMonitorInfo, presentmonAvailable, installPresentmon, hudFpsNeedsPermission, grantFpsPermission, getAutostart, setAutostart } from '../api';
+import { setExplorerIntegration, explorerIntegrationStatus, hudGetConfig, hudSetConfig, hudListMonitors, HudConfig, HudMonitorInfo, presentmonAvailable, installPresentmon, hudFpsNeedsPermission, grantFpsPermission, relaunchElevated, getAutostart, setAutostart } from '../api';
 
 const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
   <div className="grid grid-cols-[200px_1fr] gap-6 py-3 border-b border-line last:border-0">
@@ -41,6 +42,14 @@ export const SettingsPage: React.FC = () => {
     getAutostart().then(setAutostartState).catch(() => {});
     presentmonAvailable().then(setPresentmon).catch(() => setPresentmon(null));
     hudFpsNeedsPermission().then(setFpsNeedsPerm).catch(() => {});
+    let un: (() => void) | undefined;
+    let disposed = false;
+    void listen<{ fps_needs_permission?: boolean }>('hud-stats', (e) => {
+      if (typeof e.payload?.fps_needs_permission === 'boolean') {
+        setFpsNeedsPerm(e.payload.fps_needs_permission);
+      }
+    }).then((fn) => { if (disposed) fn(); else un = fn; }).catch(() => {});
+    return () => { disposed = true; un?.(); };
   }, []);
 
   const setHud = (updater: (h: HudConfig) => HudConfig) => {
@@ -309,6 +318,14 @@ export const SettingsPage: React.FC = () => {
                                 setGrantingPerm(false);
                               }
                             }}>{t('settings.hud.grantFpsPerm')}</Button>
+                            <Button size="sm" variant="primary" onClick={async () => {
+                              setPermMsg('');
+                              try {
+                                await relaunchElevated();
+                              } catch (e: any) {
+                                setPermMsg(String(e?.message ?? e));
+                              }
+                            }}>{t('settings.hud.restartAdmin')}</Button>
                             {permMsg && <span className="text-caption text-fg-muted">{permMsg}</span>}
                           </div>
                         </div>
